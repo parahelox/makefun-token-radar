@@ -13,14 +13,14 @@
     hurdle_apr: F.DEFAULT_PARAMS.hurdle_apr, liveQ: '', exclQ: ''
   };
 
-  const fmtUsd = (n) => { if (n == null || !isFinite(n)) return 'n/a'; const a = Math.abs(n), s = n < 0 ? '-' : ''; return a >= 1e9 ? `${s}$${(a / 1e9).toFixed(2)}B` : a >= 1e6 ? `${s}$${(a / 1e6).toFixed(1)}M` : a >= 1e3 ? `${s}$${(a / 1e3).toFixed(1)}K` : `${s}$${a.toFixed(a < 100 ? 1 : 0)}`; };
+  const f1 = (v) => v.toFixed(1), f2 = (v) => v.toFixed(2), f3 = (v) => v.toFixed(3);
+  const fmtUsd = (n) => { if (n == null || !isFinite(n)) return 'n/a'; const a = Math.abs(n), s = n < 0 ? '-' : ''; return a >= 1e9 ? `${s}$${f2(a / 1e9)}B` : a >= 1e6 ? `${s}$${f1(a / 1e6)}M` : a >= 1e3 ? `${s}$${f1(a / 1e3)}K` : `${s}$${a.toFixed(a < 100 ? 1 : 0)}`; };
   const fmtS = (n) => (n > 0 ? '+' : '') + fmtUsd(n), pct = (v) => `${Math.round(v * 100)}%`;
   const fmtP = (n, d = 1) => (n == null || !isFinite(n) ? 'n/a' : `${n > 0 ? '+' : ''}${n.toFixed(d)}%`);
-  const fmtA = (d) => (d == null ? 'legacy' : d >= 365 ? `${(d / 365).toFixed(1)}y` : `${Math.round(d)}d`);
+  const fmtA = (d) => (d == null ? 'legacy' : d >= 365 ? `${f1(d / 365)}y` : `${Math.round(d)}d`);
   const pctCls = (v) => (v == null ? 'muted' : v >= 0 ? 'pos' : 'neg');
   const V_LBL = { farm: 'Farm +EV', selective: 'Selective', pass: 'Pass' };
 
-  // Lightweight hyperscript builder: el('div.card', attrs?, ...children) — zero external dependencies.
   function el(spec, a, ...rest) {
     const [tag, ...cls] = spec.split('.'), n = document.createElement(tag);
     if (cls.length) n.className = cls.join(' ');
@@ -28,10 +28,8 @@
       ? (Object.entries(a).forEach(([k, v]) => {
           if (v == null) return;
           if (k === 'class') n.className = n.className ? `${n.className} ${v}` : v;
-          else if (k === 'text') n.textContent = v;
-          else if (k === 'html') n.innerHTML = v;
-          else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
-          else n.setAttribute(k, String(v));
+          else if (k === 'text') n.textContent = v; else if (k === 'html') n.innerHTML = v;
+          else if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else n.setAttribute(k, String(v));
         }), rest)
       : [a, ...rest];
     kids.flat().forEach((c) => { if (c != null) n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
@@ -39,7 +37,7 @@
   }
   const tg = (t, c) => el(`span.tag.${c}`, t), td = (t, c) => el('td', { class: c, text: t }), th = (t, r) => el('th', { class: r ? 'r' : null, text: t }), hd = (t) => el('h3', t), sub = (t) => el('span.band-sub', t);
   const tbl = (hs, rs, c) => el('table', { class: c }, el('thead', el('tr', hs)), el('tbody', rs));
-  const pCell = (name, badge, sub) => el('td', el('div.proto-cell', el('div.proto-top', el('span.proto-name', name), badge), el('span.proto-sub', sub)));
+  const pCell = (name, badge, s) => el('td', el('div.proto-cell', el('div.proto-top', el('span.proto-name', name), badge), el('span.proto-sub', s)));
   const bar = (cls, w) => el(`span.${cls}`, { 'aria-hidden': 'true' }, el('i', { style: `width:${w}` }));
   const btn = (cls, text, onclick, attrs) => el(`button${cls}`, Object.assign({ type: 'button', text, onclick }, attrs));
 
@@ -203,28 +201,53 @@
     );
   }
 
+  function peerScatterSvg() {
+    const vm = D.val_model, b = D.val_audit.bands, x0 = Math.log(5e6), x1 = Math.log(1.5e10), y0 = Math.log(3e5), y1 = Math.log(5e9);
+    const sx = (v) => 28 + Math.max(0, Math.min(1, (Math.log(Math.max(1, v)) - x0) / (x1 - x0))) * 378;
+    const sy = (v) => 94 - Math.max(0, Math.min(1, (Math.log(Math.max(1, v)) - y0) / (y1 - y0))) * 82;
+    const fitY = (t, m) => Math.exp(vm.intercept + vm.tvl_elasticity * Math.log(t)) * (m || 1);
+    const pt = (x, y) => `${f1(sx(x))},${f1(sy(y))}`;
+    const band = [pt(5e6, fitY(5e6, b.p75)), pt(1.5e10, fitY(1.5e10, b.p75)), pt(1.5e10, fitY(1.5e10, b.p25)), pt(5e6, fitY(5e6, b.p25))].join(' ');
+    const liveD = D.live.filter((p) => p.mcap_usd > 0).map((p) => `<circle cx="${f1(sx(p.tvl_usd))}" cy="${f1(sy(p.mcap_usd))}" r="2.1" fill="#284b7a" opacity=".52"/>`).join('');
+    const preD = D.rows.slice(0, 10).map((p) => { const x = sx(p.tvl_usd), y = sy(p.v_cond_usd); return `<rect x="${f1(x - 2.6)}" y="${f1(y - 2.6)}" width="5.2" height="5.2" transform="rotate(45 ${f1(x)} ${f1(y)})" fill="#fdf2e2" stroke="#9a5108" stroke-width="1.3"/>`; }).join('');
+    return `<svg viewBox="0 0 420 112" width="100%" height="112" preserveAspectRatio="xMinYMid meet" role="img" aria-label="Peer fit"><path d="M28 10V94H408" fill="none" stroke="#c9c2b4"/><polygon points="${band}" fill="#0b6b58" opacity=".11"/>${liveD}<line x1="${f1(sx(5e6))}" y1="${f1(sy(fitY(5e6)))}" x2="${f1(sx(1.5e10))}" y2="${f1(sy(fitY(1.5e10)))}" stroke="#0b6b58" stroke-width="1.8"/>${preD}<text x="218" y="108" text-anchor="middle" font-size="9" fill="#68736e">TVL (log: $5M → $15B) · ● ${D.counts.live_priced} live peers · ◆ Top-10 pre-token</text><text x="10" y="52" text-anchor="middle" font-size="9" fill="#68736e" transform="rotate(-90 10 52)">Mcap (log)</text></svg>`;
+  }
+
+  function peerRangeSvg(r) {
+    const ps = r.peers || [], vals = [r.v_p25_usd, r.v_p75_usd, r.v_cond_usd, ...ps.map((q) => q.mcap_usd)].filter((v) => v > 0);
+    const lo = Math.log(Math.min(...vals) * 0.7), hi = Math.log(Math.max(...vals) * 1.4);
+    const sx = (v) => 16 + ((Math.log(Math.max(1, v)) - lo) / Math.max(0.1, hi - lo)) * 618;
+    const x25 = sx(r.v_p25_usd), x75 = sx(r.v_p75_usd), xc = sx(r.v_cond_usd);
+    const dots = ps.map((q) => `<circle cx="${f1(sx(q.mcap_usd))}" cy="19" r="4" fill="#284b7a" opacity=".82"/>`).join('');
+    return `<svg viewBox="0 0 650 40" width="100%" height="40" role="img" aria-label="Peer range"><line x1="16" y1="19" x2="634" y2="19" stroke="#c9c2b4" stroke-width="1.5"/><rect x="${f1(x25)}" y="13" width="${f1(Math.max(4, x75 - x25))}" height="12" rx="3" fill="#0b6b58" opacity=".18"/>${dots}<line x1="${f1(xc)}" y1="8" x2="${f1(xc)}" y2="30" stroke="#0b6b58" stroke-width="2.4"/><text x="${f1(xc)}" y="39" text-anchor="middle" font-size="9" font-weight="700" fill="#0b6b58">V_cond ${fmtUsd(r.v_cond_usd)}</text><text x="16" y="9" font-size="8.5" fill="#68736e">P25 ${fmtUsd(r.v_p25_usd)} — P75 ${fmtUsd(r.v_p75_usd)} conformal band · ● 4 nearest live peers (log scale)</text></svg>`;
+  }
+
   function evidenceTab() {
     const cls = (s) => (s === 'KEPT' ? 'kept' : s === 'REJECTED' || s === 'LEAK' ? 'rejected' : s === 'AUDITED' ? 'audited' : 'dropped');
     const bins = D.odds_audit.calibration_bins, mults = D.val_model.sector_multipliers, g = D.val_audit.g7_audit;
-    const xy = (b) => [(26 + b.pred * 164).toFixed(1), (94 - b.actual * 80).toFixed(1)];
+    const xy = (b) => [f1(26 + b.pred * 164), f1(94 - b.actual * 80)];
     const pts = bins.map((b) => xy(b).join(',')).join(' '), dots = bins.map((b) => { const [x, y] = xy(b); return `<circle cx="${x}" cy="${y}" r="3.5" fill="#0b6b58"/>`; }).join('');
-    const svg = `<svg viewBox="0 0 202 108" width="202" height="108" role="img" aria-label="Calibration"><path d="M26 14V94H190" fill="none" stroke="#c9c2b4"/><line x1="26" y1="94" x2="190" y2="14" stroke="#9aa39e" stroke-dasharray="4 3"/><polyline fill="none" stroke="#0b6b58" stroke-width="2" points="${pts}"/>${dots}<text x="108" y="106" text-anchor="middle" font-size="9.5" fill="#68736e">Predicted (5 Quintiles)</text><text x="10" y="54" text-anchor="middle" font-size="9.5" fill="#68736e" transform="rotate(-90 10 54)">Actual</text></svg>`;
+    const calSvg = `<svg viewBox="0 0 202 112" width="100%" height="112" role="img" aria-label="Calibration"><path d="M26 14V94H190" fill="none" stroke="#c9c2b4"/><line x1="26" y1="94" x2="190" y2="14" stroke="#9aa39e" stroke-dasharray="4 3"/><polyline fill="none" stroke="#0b6b58" stroke-width="2" points="${pts}"/>${dots}<text x="108" y="108" text-anchor="middle" font-size="9" fill="#68736e">Predicted (5 Quintiles · ECE ${f2(D.odds_audit.model_ece * 100)}%)</text><text x="10" y="54" text-anchor="middle" font-size="9" fill="#68736e" transform="rotate(-90 10 54)">Actual</text></svg>`;
     const cvC = (h, hs, rs) => el('div.card', hd(h), tbl(hs.map((t, i) => th(t, i > 0 && i < 4)), rs));
     return el('div', { style: 'display:grid;gap:7px' },
       el('div.card', hd(`Live Browser Integrity Audit (${INT.passed}/${INT.total} Passed)`), el('div.checks-grid', INT.checks.map((c) => el(`div.chk${c.ok ? '' : '.fail'}`, `${c.ok ? '✓ ' : '✗ '}${c.label}`)))),
       el('div.ev-grid',
         cvC(`Sub-Model A: Launch Value (${D.counts.live_priced} Priced Peers)`, ['Spec', '10-CV', '5-CV', 'Med Err', 'Gate'],
-          D.val_audit.tests.map((t) => el('tr', td(t.term), td(t.rmse_10.toFixed(3), 'num r'), td(t.rmse_5.toFixed(3), 'num r'), td(`${t.med_x_10.toFixed(2)}x`, 'num r'), el('td', tg(t.status, cls(t.status)))))),
+          D.val_audit.tests.map((t) => el('tr', td(t.term), td(f3(t.rmse_10), 'num r'), td(f3(t.rmse_5), 'num r'), td(`${f2(t.med_x_10)}x`, 'num r'), el('td', tg(t.status, cls(t.status)))))),
         cvC(`Sub-Model B: Launch Odds (${D.odds_model.n_clean} Clean Protocols)`, ['Spec', '10-CV', '5-CV', 'AUC', 'Gate'],
-          D.odds_audit.tests.map((t) => el('tr', td(t.term), td(t.brier_10.toFixed(4), 'num r'), td(t.brier_5.toFixed(4), 'num r'), td(t.auc_10.toFixed(3), 'num r'), el('td', tg(t.status, cls(t.status))))))
+          D.odds_audit.tests.map((t) => el('tr', td(t.term), td(t.brier_10.toFixed(4), 'num r'), td(t.brier_5.toFixed(4), 'num r'), td(f3(t.auc_10), 'num r'), el('td', tg(t.status, cls(t.status))))))
       ),
-      el('div.card', hd(`Calibration Reliability (ECE ${(D.odds_audit.model_ece * 100).toFixed(2)}%) & Fitted Sector Multiples`),
-        el('div.chart-wrap', el('div', { html: svg }), el('div.sec-bars', Object.entries(M.SECTOR_LABELS).map(([k, lbl]) => {
-          const mv = mults[k] || 1;
-          return el('div.sec-row', el('span', lbl), bar('sec-track', `${Math.min(100, Math.round((mv / 1.75) * 100))}%`), el('span.num.r', `${mv.toFixed(2)}x`));
-        })))
+      el('div.card', hd('Empirical Peer Fit, Launch-Odds Calibration & Sector Multiples'),
+        el('div.ev-charts',
+          el('div.chart-box', el('span.chart-cap', `Huber Power-Law Fit (Mcap ∝ TVL^${f2(D.val_model.tvl_elasticity)})`), el('div', { html: peerScatterSvg() })),
+          el('div.chart-box', el('span.chart-cap', 'Odds Reliability Curve'), el('div', { html: calSvg })),
+          el('div.sec-bars', Object.entries(M.SECTOR_LABELS).map(([k, lbl]) => {
+            const mv = mults[k] || 1;
+            return el('div.sec-row', el('span', lbl), bar('sec-track', `${Math.min(100, Math.round((mv / 1.75) * 100))}%`), el('span.num.r', `${f2(mv)}x`));
+          }))
+        )
       ),
-      g ? el('div.proof-strip', el('span', el('b', '7d Growth Confounder Audit: '), `${g.neg}/${g.total} live peers fell over 7d (med ${g.med.toFixed(1)}%), inverting raw slope (${g.slope.toFixed(2)}) — gated out of V_cond/H_2y & routed to 30d Fwd TVL + Outflow Gates.`)) : null
+      g ? el('div.proof-strip', el('span', el('b', '7d Growth Confounder Audit: '), `${g.neg}/${g.total} live peers fell over 7d (med ${f1(g.med)}%), inverting raw slope (${f2(g.slope)}) — gated out of V_cond/H_2y & routed to 30d Fwd TVL + Outflow Gates.`)) : null
     );
   }
 
@@ -262,12 +285,23 @@
           ['Net Expected Farm Value', `${fmtS(e.net_ev)} (${fmtP(e.roi_pct, 2)})`, e.net_ev < 0 ? 'total neg' : 'total']
         ]))
       ),
-      el('div', hd('Nearest 4 Live Priced Peers'), tbl(['Live Peer', 'Category', 'TVL', 'Live Mcap', 'Mcap/TVL'].map((t, i) => th(t, i > 1)),
-        (r.peers || []).map((q) => el('tr', td(q.name), td(q.category || 'Other', 'muted'), td(fmtUsd(q.tvl_usd), 'num r'), td(fmtUsd(q.mcap_usd), 'num r'), td(`${q.ratio.toFixed(2)}x`, 'num r'))), 'peers-table')),
+      el('div', hd('Nearest 4 Live Priced Peers & Conformal Range'),
+        el('div.peer-bar', { html: peerRangeSvg(r) }),
+        tbl(['Live Peer', 'Category', 'TVL', 'Live Mcap', 'Mcap/TVL'].map((t, i) => th(t, i > 1)),
+          (r.peers || []).map((q) => el('tr', td(q.name), td(q.category || 'Other', 'muted'), td(fmtUsd(q.tvl_usd), 'num r'), td(fmtUsd(q.mcap_usd), 'num r'), td(`${q.ratio.toFixed(2)}x`, 'num r'))), 'peers-table')),
       el('div',
         el('div.plan-head', hd(`Concrete 5-Step Farm Plan (${e.chain})`), el('span.plan-sum', `5 steps · $${e.direct_cost.toFixed(2)} direct · ${e.hold_days}d hold · ~${e.active_hrs}h active`)),
         el('ol.plan-list', plan.steps.map((s, i) => el('li.plan-step', el('span.step-num', String(i + 1)),
           el('div', el('div.step-title', el('span', s.title), el('span.step-meta', el('span.step-pill', `Cost: ${s.cost}`), el('span.step-pill', s.time))), el('div.step-act', s.action)))))
+      ),
+      el('div', hd('Deposit Sizing Sensitivity (Click to Apply)'),
+        el('div.sens-row', [500, 1000, 2500, 10000].map((sz) => {
+          const se = F.computeFarmEconomics(r, { ...p, deposit_usd: sz });
+          return el('button.sens-btn', { type: 'button', 'data-active': String(st.deposit_usd === sz), onclick: () => { st.deposit_usd = sz; writeHash(); render(); openDetail(r.slug); } },
+            el('span.muted', `${fmtUsd(sz)} · ${V_LBL[se.verdict]}`),
+            el('b', { class: se.net_ev > 0 ? 'pos' : 'neg', text: `${fmtS(se.net_ev)} (${fmtP(se.roi_pct, 2)})` })
+          );
+        }))
       )
     ));
     if (!drawer.open) (drawer.showModal ? drawer.showModal() : drawer.setAttribute('open', ''));

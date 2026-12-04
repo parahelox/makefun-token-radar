@@ -2,6 +2,7 @@
 // Runs the exact dashboard/model.js and dashboard/farm.js modules so board.json and browser UI never drift.
 
 import { createRequire } from 'node:module';
+import { computeRankStability, evaluateOddsCV, evaluateValuationCV } from './cv.ts';
 
 const require = createRequire(import.meta.url);
 export const model = require('../dashboard/model.js');
@@ -57,13 +58,13 @@ export function parseSnapshot(text: string): Snapshot {
 export function buildRadar(snapshot: Snapshot) {
   const lanes = model.classifyUniverse(snapshot);
   const valModel = model.fitHuberValuation(lanes.live_priced, snapshot.as_of);
-  const valAudit = model.evaluateValuationCV(lanes.live_priced, snapshot.as_of);
+  const valAudit = evaluateValuationCV(lanes.live_priced, snapshot.as_of);
   const oddsModel = model.fitTokenOdds(lanes.clean_all, snapshot.as_of);
-  const oddsAudit = model.evaluateOddsCV(lanes.clean_all, snapshot.as_of);
+  const oddsAudit = evaluateOddsCV(lanes.clean_all, snapshot.as_of);
 
   const wlSet = new Set(snapshot.watchlist);
   const candidates: SnapshotProtocol[] = [...lanes.watchlist, ...lanes.early];
-  const stab = model.computeRankStability(candidates, valAudit.fold_models, oddsAudit.fold_models, valAudit.bands);
+  const stab = computeRankStability(candidates, valAudit.fold_models, oddsAudit.fold_models, valAudit.bands);
   const scored = candidates.map((p) => ({
     p,
     age: model.ageDays(snapshot.as_of, p.listed_at),
