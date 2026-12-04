@@ -10,7 +10,7 @@
   const VERSION_RE = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
   const WRAPPED_RE = /\b(wrapped|staked|staking)\b/i;
   const EXCHANGE_RE = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/i;
-  const MODEL_META = { version: 'peer-hazard-v2', val_lambda_sector: 3, val_huber_delta: 1.345, odds_eb_prior: 5, odds_l2_lambda: 2, hazard_horizon_days: 730, legacy_age_days: 1460 };
+  const MODEL_META = { version: 'peer-hazard-v3', val_lambda_sector: 3, val_huber_delta: 1.345, odds_eb_prior: 5, odds_l2_lambda: 2, hazard_horizon_days: 730, legacy_age_days: 1460 };
 
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v), r4 = (v) => Math.round(v * 1e4) / 1e4;
   const cmpSlug = (a, b) => (a < b ? -1 : a > b ? 1 : 0), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
@@ -64,10 +64,10 @@
 
   const mat = (d) => Array.from({ length: d }, () => Array(d).fill(0));
 
-  // Huber IRLS: unpenalized intercept & log-TVL slope, L2-shrunk sector offsets.
+  // Huber IRLS: unpenalized intercept & log-TVL, L2-shrunk sector offsets.
   function fitHuberIRLS(X, y, pen, delta, iters) {
     const n = X.length, d = X[0].length;
-    let w = Array(n).fill(1), beta = Array(d).fill(0);
+    let w = Array(n).fill(1), b = Array(d).fill(0);
     for (let it = 0; it < (iters || 25); it++) {
       const A = mat(d), rhs = Array(d).fill(0);
       for (let i = 0; i < n; i++) for (let j = 0; j < d; j++) {
@@ -75,32 +75,31 @@
         for (let k = 0; k < d; k++) A[j][k] += w[i] * X[i][j] * X[i][k];
       }
       for (let j = 0; j < d; j++) A[j][j] += pen[j] || 0;
-      beta = solveLinear(A, rhs);
-      const absR = y.map((yi, i) => Math.abs(yi - dot(X[i], beta)));
-      const th = (delta || 1.345) * Math.max(0.1, median(absR) * 1.4826);
-      w = absR.map((r) => (r <= th ? 1 : th / r));
+      b = solveLinear(A, rhs);
+      const aR = y.map((yi, i) => Math.abs(yi - dot(X[i], b))), th = (delta || 1.345) * Math.max(0.1, median(aR) * 1.4826);
+      w = aR.map((r) => (r <= th ? 1 : th / r));
     }
-    return beta;
+    return b;
   }
 
-  // L2-regularized Newton-IRLS logistic regression (intercept unpenalized).
+  // L2 Newton-IRLS logistic regression (intercept unpenalized).
   function fitLogisticL2(X, y, lam, iters) {
-    const n = X.length, d = X[0].length, beta = Array(d).fill(0);
-    const p0 = clamp(y.reduce((a, b) => a + b, 0) / Math.max(1, n), 1e-4, 1 - 1e-4);
-    beta[0] = Math.log(p0 / (1 - p0));
+    const n = X.length, d = X[0].length, b = Array(d).fill(0);
+    const p0 = clamp(y.reduce((a, c) => a + c, 0) / Math.max(1, n), 1e-4, 1 - 1e-4);
+    b[0] = Math.log(p0 / (1 - p0));
     for (let it = 0; it < (iters || 20); it++) {
       const H = mat(d), g = Array(d).fill(0);
       for (let i = 0; i < n; i++) {
-        const pr = sigmoid(dot(X[i], beta)), wi = Math.max(1e-6, pr * (1 - pr)), err = y[i] - pr;
+        const pr = sigmoid(dot(X[i], b)), wi = Math.max(1e-6, pr * (1 - pr)), err = y[i] - pr;
         for (let j = 0; j < d; j++) { g[j] += X[i][j] * err; for (let k = 0; k < d; k++) H[j][k] += wi * X[i][j] * X[i][k]; }
       }
-      for (let j = 1; j < d; j++) { H[j][j] += lam; g[j] -= lam * beta[j]; }
-      const step = solveLinear(H, g);
+      for (let j = 1; j < d; j++) { H[j][j] += lam; g[j] -= lam * b[j]; }
+      const st = solveLinear(H, g);
       let mx = 0;
-      for (let j = 0; j < d; j++) { beta[j] += step[j]; mx = Math.max(mx, Math.abs(step[j])); }
+      for (let j = 0; j < d; j++) { b[j] += st[j]; mx = Math.max(mx, Math.abs(st[j])); }
       if (mx < 1e-6) break;
     }
-    return beta;
+    return b;
   }
 
   // Partition all protocols into 6 mutually exclusive lanes (zero overlap, 100% conserved).
@@ -183,9 +182,9 @@
     const flatM = score(peers.map((p) => Math.log(Math.max(1, p.tvl_usd * 0.25))));
     const stM = score(peers.map((p) => Math.log(Math.max(1, p.tvl_usd * 0.25 * (1 + clamp(p.change_7d ?? 0, -60, 120) / 200) * (0.6 + Math.min(ageDays(asOf, p.listed_at) ?? 365, 1095) / 1095 * 0.4)))));
     const specs = [
-      ['Intercept only (mean log mcap)', 'null', [], 0, 'NULL'],
+      ['Intercept only', 'null', [], 0, 'NULL'],
       ['+ ln(TVL) power-law', 'core', ['logTvl'], 0, 'KEPT'],
-      ['+ Economic sector multiples', 'core', ['logTvl', 'sectors'], lam, 'KEPT'],
+      ['+ Sector multiples', 'core', ['logTvl', 'sectors'], lam, 'KEPT'],
       ['+ 7d TVL change (clamped)', 'cand', ['logTvl', 'sectors', 'g7'], lam, 'AUTO'],
       ['+ ln(30 + age_days)', 'cand', ['logTvl', 'sectors', 'logAge'], lam, 'AUTO'],
       ['+ ln(1 + chains)', 'cand', ['logTvl', 'sectors', 'logCh'], lam, 'AUTO'],
@@ -193,7 +192,7 @@
       ['Placebo: slug hash', 'noise', ['logTvl', 'sectors', 'noiseHash'], lam, 'NOISE']
     ];
     const res = specs.map((s) => runSpec(s[2], s[3])), rSec = res[2], oof = rSec.cv10.res, b10 = rSec.cv10.rmse, b5 = rSec.cv5.rmse;
-    const mk = (term, kind, status, m10, m5) => ({ term, kind, status, rmse_10: m10.rmse, rmse_5: m5.rmse, med_x_10: m10.med_x, mae_x_10: m10.mae_x });
+    const mk = (term, kind, status, a, b) => ({ term, kind, status, rmse_10: a.rmse, rmse_5: b.rmse, med_x_10: a.med_x, mae_x_10: a.mae_x });
     const tests = [
       mk('Starter radar-1 (0.25x TVL*g*m)', 'baseline', 'BENCH', stM, stM),
       mk('Flat 0.25x TVL', 'baseline', 'BENCH', flatM, flatM),
@@ -201,7 +200,10 @@
     ];
     const bands = {};
     [['p10', 0.1], ['p25', 0.25], ['p50', 0.5], ['p75', 0.75], ['p90', 0.9]].forEach(([k, q]) => { bands[k] = r4(Math.exp(quant(oof, q))); });
-    return { tests, bands, fold_models: rSec.foldModels, starter_rmse: stM.rmse, starter_med_x: stM.med_x, model_rmse_10: b10, model_rmse_5: b5, model_mae_x: rSec.cv10.mae_x, model_med_x: rSec.cv10.med_x };
+    const g7v = peers.map((p) => p.change_7d).filter((g) => g !== null);
+    const g7B = fitHuberIRLS(peers.map((p) => buildRow(p, ['logTvl', 'sectors', 'g7'], { asOf, medAge: 700, medG7: 0 })), y, [0, 0, lam, lam, lam, lam, lam, lam], MODEL_META.val_huber_delta, 25);
+    const g7_audit = { neg: g7v.filter((g) => g < 0).length, total: g7v.length, med: r4(median(g7v)), slope: r4(g7B[7]) };
+    return { tests, bands, g7_audit, fold_models: rSec.foldModels, starter_rmse: stM.rmse, starter_med_x: stM.med_x, model_rmse_10: b10, model_rmse_5: b5, model_mae_x: rSec.cv10.mae_x, model_med_x: rSec.cv10.med_x };
   }
 
   function buildOddsStats(tr, asOf) {
@@ -278,9 +280,9 @@
     };
     const core = ['logAge', 'noDate', 'ebCat', 'logTvl'];
     const specs = [
-      ['Base rate (intercept only)', 'null', [], 'NULL'],
-      ['+ ln(30 + age) & legacy flag', 'core', ['logAge', 'noDate'], 'KEPT'],
-      ['+ Empirical Bayes category rate', 'core', ['logAge', 'noDate', 'ebCat'], 'KEPT'],
+      ['Base rate (intercept)', 'null', [], 'NULL'],
+      ['+ ln(30 + age) & legacy', 'core', ['logAge', 'noDate'], 'KEPT'],
+      ['+ EB category rate', 'core', ['logAge', 'noDate', 'ebCat'], 'KEPT'],
       ['+ ln(TVL)', 'core', core, 'KEPT'],
       ['+ 7d TVL change (audited)', 'cand', core.concat(['g7']), 'AUDITED'],
       ['+ ln(1 + chains)', 'cand', core.concat(['logCh']), 'AUTO'],
@@ -288,20 +290,15 @@
       ['Placebo: slug hash', 'noise', core.concat(['noiseHash']), 'NOISE']
     ];
     const res = specs.map((s) => runSpec(s[2])), rT = res[3], b10 = rT.cv10.brier, b5 = rT.cv5.brier;
-    const tests = specs.map((s, i) => ({
-      term: s[0], kind: s[1], status: gateStatus(s[3], res[i].cv10.brier, res[i].cv5.brier, b10, b5, 0.001),
-      brier_10: res[i].cv10.brier, brier_5: res[i].cv5.brier, ll_10: res[i].cv10.ll, auc_10: res[i].cv10.auc
-    }));
+    const tests = specs.map((s, i) => ({ term: s[0], kind: s[1], status: gateStatus(s[3], res[i].cv10.brier, res[i].cv5.brier, b10, b5, 0.001), brier_10: res[i].cv10.brier, brier_5: res[i].cv5.brier, ll_10: res[i].cv10.ll, auc_10: res[i].cv10.auc }));
     return { tests, calibration_bins: rT.cv10.bins, fold_models: rT.foldModels, base_brier: res[0].cv10.brier, model_brier_10: b10, model_brier_5: b5, model_ll_10: rT.cv10.ll, model_auc_10: rT.cv10.auc, model_ece: rT.cv10.ece };
   }
 
-  // Deterministic 10-fold rank stability: ranks every candidate across all 10 held-out model refits.
-  function computeRankStability(candidates, valFolds, oddsFolds, bands) {
+  function computeRankStability(cands, valFolds, oddsFolds, bands) {
     const mins = {}, maxs = {};
-    candidates.forEach((p) => { mins[p.slug] = Infinity; maxs[p.slug] = 0; });
+    cands.forEach((p) => { mins[p.slug] = Infinity; maxs[p.slug] = 0; });
     for (let f = 0; f < Math.min(valFolds.length, oddsFolds.length); f++) {
-      candidates
-        .map((p) => ({ slug: p.slug, v: scoreProtocol(p, valFolds[f], oddsFolds[f], bands).implied_value_usd }))
+      cands.map((p) => ({ slug: p.slug, v: scoreProtocol(p, valFolds[f], oddsFolds[f], bands).implied_value_usd }))
         .sort((a, b) => b.v - a.v || cmpSlug(a.slug, b.slug))
         .forEach((it, idx) => { const rk = idx + 1; if (rk < mins[it.slug]) mins[it.slug] = rk; if (rk > maxs[it.slug]) maxs[it.slug] = rk; });
     }
@@ -310,24 +307,17 @@
 
   function nearestPricedPeers(p, priced, count) {
     const sec = sectorOf(p.category), logT = Math.log(Math.max(1, p.tvl_usd));
-    return priced
-      .map((q) => ({ q, d: Math.abs(Math.log(Math.max(1, q.tvl_usd)) - logT) + (q.category === p.category ? 0 : sectorOf(q.category) === sec ? 0.45 : 2.6) + (exclusionReason(q) ? 0.8 : 0) }))
-      .sort((a, b) => a.d - b.d || cmpSlug(a.q.slug, b.q.slug))
-      .slice(0, count || 4)
+    return priced.map((q) => ({ q, d: Math.abs(Math.log(Math.max(1, q.tvl_usd)) - logT) + (q.category === p.category ? 0 : sectorOf(q.category) === sec ? 0.45 : 2.6) + (exclusionReason(q) ? 0.8 : 0) }))
+      .sort((a, b) => a.d - b.d || cmpSlug(a.q.slug, b.q.slug)).slice(0, count || 4)
       .map(({ q }) => ({ slug: q.slug, name: q.name, category: q.category, tvl_usd: q.tvl_usd, mcap_usd: q.mcap_usd, ratio: r4(q.mcap_usd / Math.max(1, q.tvl_usd)) }));
   }
 
   function scoreProtocol(p, vm, om, bands) {
-    const vCond = Math.max(1, Math.round(Math.exp(predictValLog(p, vm)))), haz = launchHazard2y(p, om);
-    return { v_cond_usd: vCond, v_p25_usd: Math.max(1, Math.round(vCond * bands.p25)), v_p75_usd: Math.max(1, Math.round(vCond * bands.p75)), f_now: r4(haz.f_now), f_2y: r4(haz.f_2y), hazard_2y: r4(haz.hazard_2y), implied_value_usd: Math.max(1, Math.round(vCond * haz.hazard_2y)) };
+    const v = Math.max(1, Math.round(Math.exp(predictValLog(p, vm)))), h = launchHazard2y(p, om);
+    return { v_cond_usd: v, v_p25_usd: Math.max(1, Math.round(v * bands.p25)), v_p75_usd: Math.max(1, Math.round(v * bands.p75)), f_now: r4(h.f_now), f_2y: r4(h.f_2y), hazard_2y: r4(h.hazard_2y), implied_value_usd: Math.max(1, Math.round(v * h.hazard_2y)) };
   }
 
-  const api = {
-    SECTORS, SECTOR_LABELS, MODEL_META, r4, cmpSlug, ageDays, sectorOf, hasRecordedToken,
-    exclusionReason, classifyUniverse, fitHuberIRLS, fitHuberValuation, predictValLog,
-    evaluateValuationCV, fitLogisticL2, fitTokenOdds, predictOddsProb, launchHazard2y,
-    evaluateOddsCV, computeRankStability, nearestPricedPeers, scoreProtocol
-  };
-  if (typeof module === 'object' && module && module.exports) module.exports = api;
+  const api = { SECTORS, SECTOR_LABELS, MODEL_META, r4, cmpSlug, ageDays, sectorOf, hasRecordedToken, exclusionReason, classifyUniverse, fitHuberIRLS, fitHuberValuation, predictValLog, evaluateValuationCV, fitLogisticL2, fitTokenOdds, predictOddsProb, launchHazard2y, evaluateOddsCV, computeRankStability, nearestPricedPeers, scoreProtocol };
+  if (typeof module === 'object' && module.exports) module.exports = api;
   else root.TokenRadarModel = api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);
