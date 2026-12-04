@@ -1,0 +1,6 @@
+out/
+out2/
+.tmp/
+*.tar.gz
+node_modules/
+.DS_Store
