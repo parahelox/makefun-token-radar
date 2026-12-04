@@ -87,6 +87,6 @@ writeFileSync(join(outDir, 'dossier.json'), dossierBytes);
 const farmable = board.filter((r: { farm_verdict: string }) => r.farm_verdict === 'farm').length;
 process.stdout.write(
   `token-radar: ${radar.counts.total} protocols -> ${radar.counts.board} ranked (${radar.counts.watchlist} WL + ${radar.counts.early} early), ` +
-    `${radar.counts.live_total} live, ${radar.counts.excluded_total} excluded | +EV@$1k: ${farmable}\n` +
+    `${radar.counts.live_total} live, ${radar.counts.excluded_total} excluded | +EV@$2.5k: ${farmable}\n` +
     `token-radar: dashboard=${dashFiles.length} files, screenshots=${shotFiles.length}, dossier=${dossierBytes.length} bytes\n`,
 );

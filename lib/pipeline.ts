@@ -63,12 +63,15 @@ export function buildRadar(snapshot: Snapshot) {
 
   const wlSet = new Set(snapshot.watchlist);
   const candidates: SnapshotProtocol[] = [...lanes.watchlist, ...lanes.early];
+  const stab = model.computeRankStability(candidates, valAudit.fold_models, oddsAudit.fold_models, valAudit.bands);
   const scored = candidates.map((p) => ({
     p,
     age: model.ageDays(snapshot.as_of, p.listed_at),
     wl: wlSet.has(p.slug),
     sector: model.sectorOf(p.category),
     sc: model.scoreProtocol(p, valModel, oddsModel, valAudit.bands),
+    rank_lo: stab.mins[p.slug],
+    rank_hi: stab.maxs[p.slug],
     peers: model.nearestPricedPeers(p, lanes.live_priced, 4),
   }));
 
@@ -79,7 +82,8 @@ export function buildRadar(snapshot: Snapshot) {
   for (let i = 0; i < scored.length; i++) {
     const it = scored[i]!, p = it.p, sc = it.sc;
     const rowBase = {
-      rank: i + 1, slug: p.slug, name: p.name, category: p.category, sector: it.sector,
+      rank: i + 1, rank_lo: it.rank_lo, rank_hi: it.rank_hi,
+      slug: p.slug, name: p.name, category: p.category, sector: it.sector,
       chains: p.chains, tvl_usd: p.tvl_usd, change_7d: p.change_7d, listed_at: p.listed_at,
       age_days: it.age, watchlist: it.wl,
       v_cond_usd: sc.v_cond_usd, v_p25_usd: sc.v_p25_usd, v_p75_usd: sc.v_p75_usd,
@@ -89,7 +93,7 @@ export function buildRadar(snapshot: Snapshot) {
     const plan = farm.buildFarmSteps(rowBase, farm.DEFAULT_PARAMS);
     const econ = plan.economics;
     board.push({
-      rank: rowBase.rank, slug: p.slug, name: p.name, category: p.category, sector: it.sector,
+      rank: rowBase.rank, rank_lo: it.rank_lo, rank_hi: it.rank_hi, slug: p.slug, name: p.name, category: p.category, sector: it.sector,
       chains: p.chains, tvl_usd: p.tvl_usd, change_7d: p.change_7d, mcap_usd: p.mcap_usd,
       listed_at: p.listed_at, gecko_id: p.gecko_id, symbol: p.symbol,
       token_status: 'pre-token', lane: it.wl ? 'watchlist' : 'early', age_days: it.age,
@@ -136,7 +140,10 @@ export function buildRadar(snapshot: Snapshot) {
       excluded_rules: lanes.excluded.length, excluded_total: excludedAll.length,
     },
     watchlist_slugs: snapshot.watchlist,
-    val_model: valModel, val_audit: valAudit, odds_model: oddsCompact, odds_audit: oddsAudit,
+    val_model: valModel,
+    val_audit: { ...valAudit, fold_models: undefined },
+    odds_model: oddsCompact,
+    odds_audit: { ...oddsAudit, fold_models: undefined },
     rows: radarRows, live: liveAll, excluded: excludedAll,
   };
   return { board, radar };
