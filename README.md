@@ -9,10 +9,10 @@ Peer-calibrated DeFi token launch radar for the sealed DefiLlama protocol univer
 ## Highlights
 
 - **Complete 758-protocol accounting**: covers 40/40 watchlist protocols (`>= $50M` TVL) plus 138 clean early-radar pre-token protocols (`$5M–$50M`), strictly separated from 416 live-token protocols and 164 excluded/inferred-parent products.
-- **Double-gated peer valuation (`V_cond`)**: Huber-robust power-law regression (`ln(mcap) ~ ln(TVL) + sector`) fitted on all 128 live priced peers with out-of-fold P25–P75 conformal bands and nearest live peer comps.
-- **Calibrated 2-year launch hazard (`H_2y`)**: L2-regularized logistic token-adoption curve (`ln(30+age)`, legacy flag, Empirical Bayes category rate, `ln(TVL)`) converted to conditional 2-year launch odds, verified by 10-fold CV, 5-fold scale-stratified CV, ECE calibration, and rejected placebo controls.
-- **Net-of-cost farm economics**: chain-aware gas schedules, 30-category playbooks, 7-day inflow/outflow risk gates, break-even deposit math, and interactive deposit / airdrop-share / hurdle-rate sliders.
-- **Zero-drift architecture**: `main.ts` executes the exact `dashboard/model.js` and `dashboard/farm.js` modules shipped to `/output/dashboard/`, with a live 8-point browser integrity check on load.
+- **Double-gated peer valuation (`V_cond`)**: Huber-robust power-law regression (`ln(mcap) ~ ln(TVL_rel7d) + sector`) fitted on all 128 live priced peers — using demeaned market-relative 7-day momentum (`α = 0.25`) to neutralize market-wide drawdown confounding — with out-of-fold P25–P75 conformal bands, empirical scatter fit, and nearest live peer comps.
+- **Calibrated 2-year launch hazard (`H_2y`) & rank stability**: L2-regularized logistic token-adoption curve (`ln(30+age)`, legacy flag, Empirical Bayes category rate, `ln(TVL)`) converted to conditional 2-year launch odds, verified by 10-fold CV, 5-fold scale-stratified CV, 10-fold rank stability bands, ECE calibration, and rejected placebo controls.
+- **Net-of-cost farm economics**: lowest-gas chain routing, 30-category playbooks, 7-day inflow/outflow risk gates, break-even deposit math, clickable 4-tier sizing sensitivity, and interactive deposit / airdrop-share / net-drag sliders.
+- **Zero-drift architecture**: `main.ts` executes the exact `dashboard/model.js` and `dashboard/farm.js` modules shipped to `/output/dashboard/`, with full inline CV code and a live 8-point browser integrity check on load.
 
 ## Run it
 
