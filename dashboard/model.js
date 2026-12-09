@@ -1,290 +1,224 @@
-// Token Launch Radar — Huber valuation (TVL + rel-7d + sector), L2 2y launch hazard, double-gate CV & 10-fold rank stability.
+// Token Launch Radar model (peer-hazard-v6), executed by main.ts in Node and by the browser page.
 (function (root) {
-  'use strict';
+ 'use strict';
+ const MM = { version: 'peer-hazard-v6', huber_delta: 1.345, sector_lambda: 3, odds_lambda: 2, eb_prior: 5, carry_grid: [0, .25, .5, 1, 2, 4], carry_tolerance: .005, flow_bounds: [-35, 60], maturity_tau_days: 1095, horizon_days: 730, bootstrap_draws: 40, bootstrap_seed: 20261114 };
+ const EXCL = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
+ const S_RULES = [['trading', /dex|deriv|perp|option|predict|synthet|basis/], ['credit', /lend|cdp|collateral/], ['yield', /yield|farm|curator|allocator|liquid|restak|stak/], ['rwa_stable', /rwa|stable|pay/], ['infra', /bridge|chain|cross|^cex$/]];
+ const SECTORS = S_RULES.map(([n]) => n), { log, exp, abs, max, min, round, sqrt, floor } = Math, fromE = Object.fromEntries, arr = (n, fn) => Array.from({ length: n }, fn);
+ const clp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v), r4 = v => round(v * 1e4) / 1e4;
+ const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0), sig = z => (z >= 0 ? 1 / (1 + exp(-z)) : exp(z) / (1 + exp(z)));
+ const sum = (xs, fn) => xs.reduce((a, x, i) => a + fn(x, i), 0), asc = xs => xs.slice().sort((a, b) => a - b), qnt = (s, q) => s[round(q * (s.length - 1))] ?? 0;
+ const med = xs => { const s = asc(xs), m = s.length >> 1; return s.length % 2 ? s[m] : s.length ? (s[m - 1] + s[m]) / 2 : 0; };
+ const dot = (r, c, o = 0) => { let a = 0; for (let j = 0; j < r.length; j++) a += r[j] * c[o + j]; return a; };
+ const hasToken = p => p.mcap_usd !== null || p.gecko_id !== null || p.symbol !== null;
+ const sectorOf = c => (S_RULES.find(([, re]) => re.test((c || '').toLowerCase())) || ['other'])[0];
 
-  const DAY_MS = 86400000, SECTORS = ['trading', 'credit', 'yield_stake', 'rwa_stable', 'infra_cex'];
-  const SECTOR_LABELS = { trading: 'Trading & Basis', credit: 'Credit & CDP', yield_stake: 'Yield & Curators', rwa_stable: 'RWA & Stable', infra_cex: 'Infra & Chains', other: 'Other DeFi' };
-  const EXCL_CATS = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
-  const VER_RE = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/, WRAP_RE = /\b(wrapped|staked|staking)\b/i;
-  const CEX_RE = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/i;
-  const MM = { version: 'peer-hazard-v5', val_lambda_sector: 3, val_huber_delta: 1.345, val_rel7d_alpha: 0.25, odds_eb_prior: 5, odds_l2_lambda: 2, hazard_horizon_days: 730, legacy_age_days: 1460 };
+ const aCache = new Map();
+ function ageDays(asOf, dt) {
+  if (!dt) return null;
+  const k = asOf + dt;
+  if (!aCache.has(k)) { const d = floor((Date.parse(asOf) - Date.parse(dt)) / 864e5); aCache.set(k, Number.isFinite(d) ? max(0, d) : null); }
+  return aCache.get(k);
+ }
+ function exclusionReason(p) {
+  if (p.category && EXCL.has(p.category)) return 'Category: ' + p.category;
+  if (/\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/.test(p.name)) return 'Versioned release';
+  if (/\b(wrapped|staked|staking)\b/i.test(p.name)) return 'Wrapped/staked product';
+  return /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/i.test(p.name) ? 'Exchange product' : null;
+ }
+ function classifyUniverse(snap) {
+  const wl = new Set(snap.watchlist), L = { watchlist: [], early: [], rule_excluded: [], parent_held: [], peers: [], live_excluded_priced: [], live_unpriced: [], clean: [] };
+  for (const p of snap.protocols) {
+   const why = exclusionReason(p), par = !hasToken(p) && !why && !wl.has(p.slug) && p.tvl_usd >= snap.floor_usd;
+   if (hasToken(p)) (!(p.mcap_usd > 0) ? L.live_unpriced : why ? L.live_excluded_priced : L.peers).push(p);
+   else if (wl.has(p.slug)) L.watchlist.push(p); else if (why) L.rule_excluded.push({ p, reason: why });
+   else if (par) L.parent_held.push({ p, reason: 'Parent-held: no token, >= floor, off watchlist' }); else L.early.push(p);
+   if (!why && !par) L.clean.push(p);
+  }
+  return L;
+ }
+ const modelContext = s => ({ asOf: s.as_of, legacyAge: max(0, ...s.protocols.map(p => ageDays(s.as_of, p.listed_at)).filter(a => a !== null)) });
+ const ageOf = (p, c) => ageDays(c.asOf, p.listed_at) ?? c.legacyAge;
 
-  const { log: ln, exp, abs, max, min, round, sqrt } = Math;
-  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v), r4 = (v) => round(v * 1e4) / 1e4;
-  const cmpSlug = (a, b) => (a < b ? -1 : a > b ? 1 : 0), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
-  const sum = (a, fn) => a.reduce((s, x, i) => s + fn(x, i), 0), zeros = (n) => Array(n).fill(0);
-  const sigmoid = (z) => (z >= 0 ? 1 / (1 + exp(-z)) : exp(z) / (1 + exp(z)));
-  const quant = (s, q) => (s.length ? s[clamp(Math.floor(q * (s.length - 1)), 0, s.length - 1)] : 0);
-  const median = (a) => { if (!a.length) return 0; const s = a.slice().sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : 0.5 * (s[m - 1] + s[m]); };
-  const slugHash = (s) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 997; return h / 997; };
-  const hasRecordedToken = (p) => !(p.mcap_usd === null && p.gecko_id === null && p.symbol === null);
-  const ageDays = (asOf, dt) => { if (!dt) return null; const a = Date.parse(asOf + 'T00:00:00Z'), b = Date.parse(dt + 'T00:00:00Z'); return isFinite(a) && isFinite(b) ? max(0, Math.floor((a - b) / DAY_MS)) : null; };
-  const exclusionReason = (p) => p.category && EXCL_CATS.has(p.category) ? 'Category: ' + p.category
-    : VER_RE.test(p.name) ? 'Versioned release' : WRAP_RE.test(p.name) ? 'Wrapped/staked asset'
-    : CEX_RE.test(p.name) ? 'Exchange product' : null;
-  const sectorOf = (cat) => {
-    const c = (cat || '').toLowerCase();
-    return /dex|deriv|perp|option|predict|synthet|basis/.test(c) ? 'trading'
-      : /lend|cdp|collateral/.test(c) ? 'credit' : /yield|farm|curator|allocator|liquid|restak|stak/.test(c) ? 'yield_stake'
-      : /rwa|stable|pay/.test(c) ? 'rwa_stable' : /bridge|chain|cross|^cex$/.test(c) ? 'infra_cex' : 'other';
+ function solveLinear(A, b) {
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+   let pv = c;
+   for (let r = c + 1; r < n; r++) if (abs(M[r][c]) > abs(M[pv][c])) pv = r;
+   [M[c], M[pv]] = [M[pv], M[c]];
+   const lead = M[c][c];
+   if (abs(lead) < 1e-12) continue;
+   for (let j = c; j <= n; j++) M[c][j] /= lead;
+   for (let r = 0; r < n; r++) if (r !== c && M[r][c]) for (let j = n; j >= c; j--) M[r][j] -= M[r][c] * M[c][j];
+  }
+  return M.map(r => r[n]);
+ }
+ function weightedSolve(X, w, t, pen, sh = []) {
+  const d = pen.length, up = new Float64Array(d * d), rhs = pen.map((_, j) => -(sh[j] || 0));
+  for (let i = 0; i < X.length; i++) for (let j = 0; j < d; j++) { rhs[j] += X[i][j] * t[i]; for (let k = j; k < d; k++) up[j * d + k] += w[i] * X[i][j] * X[i][k]; }
+  return solveLinear(pen.map((p, j) => pen.map((_, k) => up[min(j, k) * d + max(j, k)] + (j === k ? p : 0))), rhs);
+ }
+ function fitHuberRidge(X, y, pen) {
+  let w = y.map(() => 1), b = pen.map(() => 0);
+  for (let it = 0; it < 30; it++) {
+   const nx = weightedSolve(X, w, y.map((v, i) => v * w[i]), pen), mv = max(...nx.map((v, j) => abs(v - b[j])));
+   b = nx;
+   const res = X.map((r, i) => abs(y[i] - dot(r, b))), cut = MM.huber_delta * max(0.1, 1.4826 * med(res));
+   w = res.map(r => (r <= cut ? 1 : cut / r));
+   if (mv < 1e-6) break;
+  }
+  return b;
+ }
+
+ const relativeFlow = (p, m) => clp((p.change_7d ?? m) - m, ...MM.flow_bounds);
+ const forwardTvl = (p, c, m) => max(1, p.tvl_usd * (1 + c * relativeFlow(p, m) / 100));
+ const mktFlow = ps => med(ps.map(p => p.change_7d).filter(g => g !== null));
+ function groupLift(cnt, k, ctx, own) {
+  const [h, t] = cnt[k] || [0, 0], sf = own === undefined ? [0, 0] : [own, 1];
+  const rt = (h - sf[0] + MM.eb_prior * ctx.baseRate) / (t - sf[1] + MM.eb_prior);
+  return log(rt / (1 - rt)) - log(ctx.baseRate / (1 - ctx.baseRate));
+ }
+ const FT = {
+  first_year: (p, c, sh) => min(ageOf(p, c) + sh, 365) / 365, maturity: (p, c, sh) => 1 - exp(-max(0, ageOf(p, c) + sh - 365) / MM.maturity_tau_days),
+  four_year: (p, c, sh) => clp(ageOf(p, c) + sh - 365, 0, 1095) / 365, log_age: (p, c, sh) => log(30 + ageOf(p, c) + sh), undated: p => (p.listed_at ? 0 : 1),
+  log_tvl: p => log(max(1, p.tvl_usd)), category_rate: (p, c, sh, o) => groupLift(c.categoryCounts, p.category || 'Other', c, o),
+  chain_rate: (p, c, sh, o) => groupLift(c.chainCounts, p.chains[0] || 'none', c, o), raw_7d: p => clp(p.change_7d ?? 0, -50, 100) / 100,
+  log_chains: p => log(1 + p.chains.length), slug_length: p => p.slug.length / 10, slug_hash: p => [...p.slug].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 997, 0) / 997,
+ };
+ const fRow = (p, ns, c, sh = 0, o) => [1, ...ns.map(n => FT[n](p, c, sh, o))];
+ const stdFit = rs => { const mu = rs[0].map((_, j) => (j ? sum(rs, r => r[j]) / rs.length : 0)); return { mu, sd: mu.map((m, j) => (j ? sqrt(sum(rs, r => (r[j] - m) ** 2) / rs.length) || 1 : 1)) }; };
+ const stdApp = (r, sc) => r.map((v, j) => (j ? (v - sc.mu[j]) / sc.sd[j] : 1));
+
+ // Sub-model A: conditional launch value (Huber power law on clean live peers)
+ const VALUATION_SPEC = { log_tvl: true, sectors: true, carry: 0, extras: [] };
+ const valRow = (p, sp, c, m) => [1, ...(sp.log_tvl ? [log(forwardTvl(p, sp.carry, m))] : []), ...(sp.sectors ? SECTORS.map(s => (sectorOf(p.category) === s ? 1 : 0)) : []), ...sp.extras.map(n => FT[n](p, c, 0))];
+ function fitValuation(peers, spec, ctx) {
+  const m = mktFlow(peers), X = peers.map(p => valRow(p, spec, ctx, m));
+  const coef = fitHuberRidge(X, peers.map(p => log(p.mcap_usd)), X[0].map((_, j) => (spec.sectors && j >= 2 && j < 2 + SECTORS.length ? MM.sector_lambda : 0)));
+  const off = spec.sectors ? coef.slice(2, 7) : [0, 0, 0, 0, 0];
+  return { spec, coef, carry: spec.carry, market_g7: r4(m), n_peers: peers.length, tvl_elasticity: spec.log_tvl ? coef[1] : 0, sector_multipliers: fromE([...SECTORS.map((s, i) => [s, r4(exp(off[i]))]), ['other', 1]]) };
+ }
+ const predictLogValue = (p, vm, ctx) => dot(valRow(p, vm.spec, ctx, vm.market_g7), vm.coef);
+
+ function valSplits(xs, sc) {
+  const idx = xs.map((_, i) => i), sf = [];
+  idx.slice().sort((a, b) => sc(xs[a]) - sc(xs[b]) || a - b).forEach((i, p) => (sf[i] = p % 5));
+  const dt = idx.filter(i => xs[i].listed_at).sort((a, b) => cmp(xs[a].listed_at, xs[b].listed_at) || a - b);
+  const mk = (fn, k) => arr(k, (_, f) => idx.filter(i => fn(i) === f));
+  return { cv10: mk(i => i % 10, 10), cv5: mk(i => sf[i], 5), wf: [dt.slice(floor(dt.length * 0.6))] };
+ }
+ const runCV = (sp, n, fn, sc) => fromE(Object.entries(sp).map(([k, fs]) => { const o = new Array(n).fill(null); for (const te of fs) fn(o.map((_, i) => i).filter(i => !te.includes(i)), te, o); return [k, sc(o)]; }));
+ const gate = (m, r, b, k, e) => { const ok = r.cv10[k] < b.cv10[k] - e && r.cv5[k] < b.cv5[k] - e; return m === 'AUTO' ? (ok ? 'KEPT' : 'DROPPED') : m === 'NOISE' ? (ok ? 'LEAK' : 'REJECTED') : m; };
+
+ function evaluateValuation(peers, exclPeers, ctx) {
+  const y = peers.map(p => log(p.mcap_usd)), splits = valSplits(peers, p => p.mcap_usd);
+  const sc = pr => { const res = y.map((v, i) => v - pr[i]).filter((_, i) => pr[i] !== null); return { rmse: r4(sqrt(sum(res, r => r * r) / res.length)), med_x: r4(exp(qnt(asc(res.map(abs)), 0.5))), res }; };
+  const run = (sp, ex = []) => runCV(splits, peers.length, (tr, te, out) => { const vm = fitValuation([...tr.map(i => peers[i]), ...ex], sp, ctx); te.forEach(i => (out[i] = predictLogValue(peers[i], vm, ctx))); }, sc);
+  const starter = runCV(splits, peers.length, (tr, te, out) => te.forEach(i => { const p = peers[i]; out[i] = log(p.tvl_usd * 0.25 * (1 + clp(p.change_7d ?? 0, -60, 120) / 200) * (0.6 + 0.4 * min(ageDays(ctx.asOf, p.listed_at) ?? 365, 1095) / 1095)); }), sc);
+  const base = VALUATION_SPEC, tol = MM.carry_tolerance, crs = MM.carry_grid.map(carry => ({ carry, run: run({ ...base, carry }) }));
+  const okC = ({ run: r }) => ['cv10', 'cv5'].every(k => r[k].rmse <= crs[0].run[k].rmse + tol) && r.wf.med_x <= crs[0].run.wf.med_x + tol;
+  const stp = crs.findIndex(c => !okC(c)), ch = crs[(stp < 0 ? crs.length : stp) - 1], spec = { ...base, carry: ch.carry }, wEx = n => run({ ...spec, extras: [n] });
+  const rows = [
+   ['Starter: 0.25 x TVL x growth x maturity', 'BENCH', starter], ['Intercept only', 'NULL', run({ ...base, log_tvl: false, sectors: false })],
+   ['+ ln(TVL) power law', 'CORE', run({ ...base, sectors: false })], ['+ sector offsets (ridge)', 'CORE', crs[0].run],
+   ['Same, trained with CEX/LST/bridge/versioned peers', 'RULE-EXCLUDED', run(base, exclPeers)],
+   ...crs.slice(1).map(({ carry, run: r }) => [`+ relative 7d flow carried ${carry} wk`, carry === ch.carry ? 'KEPT' : carry < ch.carry ? 'NEUTRAL' : 'TOO STRONG', r]),
+   ['+ raw 7d change slope', 'AUTO', wEx('raw_7d')], ['+ ln(30 + age)', 'AUTO', wEx('log_age')], ['+ ln(1 + chains)', 'AUTO', wEx('log_chains')],
+   ['Placebo: slug length', 'NOISE', wEx('slug_length')], ['Placebo: slug hash', 'NOISE', wEx('slug_hash')],
+  ];
+  const { cv10, cv5, wf } = ch.run, res = asc(cv10.res), fl = peers.map(p => p.change_7d).filter(g => g !== null);
+  return {
+   spec, carry: ch.carry, n_peers: peers.length, n_wf_test: splits.wf[0].length,
+   tests: rows.map(([term, m, r]) => ({ term, status: gate(m, r, ch.run, 'rmse', 0.005), rmse_10: r.cv10.rmse, rmse_5: r.cv5.rmse, rmse_wf: r.wf.rmse, med_x_wf: r.wf.med_x })),
+   bands: fromE([10, 25, 50, 75, 90].map(q => ['p' + q, r4(exp(qnt(res, q / 100)))])),
+   flow_audit: { falling: fl.filter(g => g < 0).length, total: fl.length, market_g7: r4(med(fl)), raw_slope: r4(fitValuation(peers, { ...base, extras: ['raw_7d'] }, ctx).coef.at(-1)) },
+   rmse_10: cv10.rmse, rmse_5: cv5.rmse, rmse_wf: wf.rmse, med_x_10: cv10.med_x, med_x_wf: wf.med_x,
   };
-  const mat = (d) => Array.from({ length: d }, () => zeros(d));
-  // Market-relative 7d momentum-adjusted TVL (neutralizes market-wide drawdown week while rewarding genuine relative inflows).
-  const tvlRel7d = (p, medG7) => max(1, p.tvl_usd * (1 + MM.val_rel7d_alpha * clamp((p.change_7d ?? medG7) - medG7, -35, 60) / 100));
-  const medG7Of = (arr) => median(arr.map((p) => p.change_7d).filter((g) => g !== null)) || 0;
+ }
 
-  function makeFolds(arr, keyFn) {
-    const f10 = arr.map((_, i) => i % 10), f5 = Array(arr.length);
-    arr.map((_, i) => i).sort((a, b) => keyFn(arr[a]) - keyFn(arr[b])).forEach((o, pos) => { f5[o] = pos % 5; });
-    return { f10, f5 };
+ // Sub-model B: mixture cure-rate launch model (Penalized Fisher scoring on clean protocols)
+ const LAUNCH_SPEC = { ceiling: ['category_rate', 'undated'], timing: ['first_year', 'maturity', 'log_tvl'] };
+ function fitLaunchModel(train, spec, ctx, start = null) {
+  const categoryCounts = {}, chainCounts = {}, ys = train.map(p => (hasToken(p) ? 1 : 0));
+  const bump = (m, k, y) => { const c = (m[k] = m[k] || [0, 0]); c[0] += y; c[1] += 1; };
+  train.forEach((p, i) => { bump(categoryCounts, p.category || 'Other', ys[i]); bump(chainCounts, p.chains[0] || 'none', ys[i]); });
+  const stats = { asOf: ctx.asOf, legacyAge: ctx.legacyAge, baseRate: clp(sum(ys, y => y) / train.length, 0.05, 0.95), categoryCounts, chainCounts };
+  const des = ns => { const raw = train.map((p, i) => fRow(p, ns, stats, 0, ys[i])), sc = stdFit(raw); return { scale: sc, rows: raw.map(r => stdApp(r, sc)) }; };
+  const ceil = spec.ceiling && des(spec.ceiling), time = des(spec.timing), dc = ceil ? ceil.rows[0].length : 0, d = dc + time.rows[0].length;
+  const ridge = arr(d, (_, j) => (j === 0 || j === dc ? 1e-6 : MM.odds_lambda)), jac = ys.map(() => new Array(d).fill(0)), fit = ys.map(() => 0);
+  const obj = th => sum(ys, (y, i) => {
+   const c = ceil ? sig(dot(ceil.rows[i], th)) : 1, t = sig(dot(time.rows[i], th, dc)), f = clp(c * t, 1e-9, 1 - 1e-9);
+   for (let j = 0; j < d; j++) jac[i][j] = j < dc ? f * (1 - c) * ceil.rows[i][j] : f * (1 - t) * time.rows[i][j - dc];
+   fit[i] = f;
+   return y ? log(f) : log(1 - f);
+  }) - sum(th, (v, j) => ridge[j] * v * v / 2);
+  let th = start && start.length === d ? start.slice() : arr(d, (_, j) => (j === 0 && ceil ? 2 : 0)), cur = obj(th);
+  for (let it = 0; it < 60; it++) {
+   const w = fit.map(f => 1 / (f * (1 - f))), st = weightedSolve(jac, w, ys.map((y, i) => (y - fit[i]) * w[i]), ridge, th.map((v, j) => ridge[j] * v));
+   let sc = 1, nx, val;
+   do { nx = th.map((v, j) => v + sc * st[j]); val = obj(nx); sc /= 2; } while (val < cur && sc > 1e-3);
+   const gain = val - cur; [th, cur] = [nx, val]; if (abs(gain) < 1e-5) break;
   }
+  return { spec, theta: th, ceiling_coef: ceil ? th.slice(0, dc) : null, timing_coef: th.slice(dc), ceiling_scale: ceil && ceil.scale, timing_scale: time.scale, stats, n_train: train.length };
+ }
 
-  function cvPair(n, f10, f5, fitPredict, scoreFn) {
-    const run = (folds, K) => {
-      const out = Array(n), models = [];
-      for (let f = 0; f < K; f++) {
-        const tr = [], te = [];
-        for (let i = 0; i < n; i++) (folds[i] === f ? te : tr).push(i);
-        models.push(fitPredict(tr, te, out));
-      }
-      return { out, models };
-    };
-    const r10 = run(f10, 10), r5 = run(f5, 5);
-    return { cv10: scoreFn(r10.out), cv5: scoreFn(r5.out), foldModels: r10.models };
-  }
-
-  function solveLinear(A, b) {
-    const n = A.length, M = A.map((r, i) => r.concat([b[i]]));
-    for (let c = 0; c < n; c++) {
-      let pv = c;
-      for (let r = c + 1; r < n; r++) if (abs(M[r][c]) > abs(M[pv][c])) pv = r;
-      [M[c], M[pv]] = [M[pv], M[c]];
-      const d = M[c][c];
-      if (abs(d) < 1e-12) continue;
-      for (let j = c; j <= n; j++) M[c][j] /= d;
-      for (let k = 0; k < n; k++) if (k !== c) { const f = M[k][c]; for (let j = c; j <= n; j++) M[k][j] -= f * M[c][j]; }
-    }
-    return M.map((r) => r[n]);
-  }
-
-  function fitHuberIRLS(X, y, pen, delta = MM.val_huber_delta, iters = 25) {
-    const n = X.length, d = X[0].length;
-    let w = Array(n).fill(1), b = zeros(d);
-    for (let it = 0; it < iters; it++) {
-      const A = mat(d), rhs = zeros(d);
-      for (let i = 0; i < n; i++) for (let j = 0; j < d; j++) {
-        rhs[j] += w[i] * X[i][j] * y[i];
-        for (let k = 0; k < d; k++) A[j][k] += w[i] * X[i][j] * X[i][k];
-      }
-      for (let j = 0; j < d; j++) A[j][j] += pen[j] || 0;
-      b = solveLinear(A, rhs);
-      const aR = y.map((yi, i) => abs(yi - dot(X[i], b))), th = delta * max(0.1, median(aR) * 1.4826);
-      w = aR.map((r) => (r <= th ? 1 : th / r));
-    }
-    return b;
-  }
-
-  function fitLogisticL2(X, y, lam = MM.odds_l2_lambda, iters = 20) {
-    const n = X.length, d = X[0].length, b = zeros(d);
-    const p0 = clamp(sum(y, (v) => v) / max(1, n), 1e-4, 1 - 1e-4);
-    b[0] = ln(p0 / (1 - p0));
-    for (let it = 0; it < iters; it++) {
-      const H = mat(d), g = zeros(d);
-      for (let i = 0; i < n; i++) {
-        const pr = sigmoid(dot(X[i], b)), wi = max(1e-6, pr * (1 - pr)), err = y[i] - pr;
-        for (let j = 0; j < d; j++) { g[j] += X[i][j] * err; for (let k = 0; k < d; k++) H[j][k] += wi * X[i][j] * X[i][k]; }
-      }
-      for (let j = 1; j < d; j++) { H[j][j] += lam; g[j] -= lam * b[j]; }
-      const st = solveLinear(H, g);
-      let mx = 0;
-      for (let j = 0; j < d; j++) { b[j] += st[j]; mx = max(mx, abs(st[j])); }
-      if (mx < 1e-6) break;
-    }
-    return b;
-  }
-
-  function classifyUniverse(snap) {
-    const wl = new Set(snap.watchlist), lanes = { watchlist: [], early: [], inferred_parent: [], excluded: [], live_priced: [], live_unpriced: [], clean_all: [] };
-    for (const p of snap.protocols) {
-      const excl = exclusionReason(p);
-      if (!excl) lanes.clean_all.push(p);
-      if (hasRecordedToken(p)) (p.mcap_usd !== null && p.mcap_usd > 0 ? lanes.live_priced : lanes.live_unpriced).push(p);
-      else if (wl.has(p.slug)) lanes.watchlist.push(p);
-      else if (excl) lanes.excluded.push({ p, reason: excl });
-      else if (p.tvl_usd >= snap.floor_usd) lanes.inferred_parent.push({ p, reason: 'Inferred parentProtocol (>= $50M, off watchlist)' });
-      else lanes.early.push(p);
-    }
-    return lanes;
-  }
-
-  function buildRow(p, cols, st, isTr, aOv, ndOv) {
-    const r = [1], y = hasRecordedToken(p) ? 1 : 0;
-    for (const c of cols) {
-      if (c === 'logTvl') r.push(ln(max(1, p.tvl_usd)));
-      else if (c === 'logRelTvl') r.push(ln(tvlRel7d(p, st.medG7)));
-      else if (c === 'sectors') { const s = sectorOf(p.category); SECTORS.forEach((k) => r.push(s === k ? 1 : 0)); }
-      else if (c === 'logAge') r.push(ln(30 + ((aOv !== undefined ? aOv : ageDays(st.asOf, p.listed_at)) ?? st.medAge)));
-      else if (c === 'noDate') r.push(ndOv !== undefined ? ndOv : (p.listed_at === null ? 1 : 0));
-      else if (c === 'ebCat') {
-        const pair = st.catMap[p.category || 'Other'] || [0, 0];
-        const rt = (pair[0] - (isTr ? y : 0) + MM.odds_eb_prior * st.globalRate) / (pair[1] - (isTr ? 1 : 0) + MM.odds_eb_prior);
-        r.push(ln(rt / (1 - rt)) - st.globalLogit);
-      } else if (c === 'g7') r.push(clamp(p.change_7d ?? (st.medG7 || 0), -50, 100) / 100);
-      else if (c === 'logCh') r.push(ln(1 + (p.chains ? p.chains.length : 0)));
-      else r.push(c === 'noiseLen' ? p.slug.length / 10 : slugHash(p.slug));
-    }
-    return r;
-  }
-
-  function fitHuberValuation(peers, asOf) {
-    const lam = MM.val_lambda_sector, medG7 = medG7Of(peers);
-    const X = peers.map((p) => buildRow(p, ['logRelTvl', 'sectors'], { asOf, medAge: 700, medG7 }));
-    const beta = fitHuberIRLS(X, peers.map((p) => ln(p.mcap_usd)), [0, 0, lam, lam, lam, lam, lam]);
-    const mult = { other: 1 };
-    SECTORS.forEach((s, i) => { mult[s] = r4(exp(beta[2 + i])); });
-    return { beta, intercept: beta[0], tvl_elasticity: beta[1], sector_offsets: beta.slice(2), sector_multipliers: mult, med_g7: r4(medG7), n_peers: peers.length };
-  }
-
-  const predictValLog = (p, vm) => {
-    const idx = SECTORS.indexOf(sectorOf(p.category));
-    return vm.intercept + vm.tvl_elasticity * ln(tvlRel7d(p, vm.med_g7 ?? 0)) + (idx >= 0 ? vm.sector_offsets[idx] : 0);
+ const launchProbability = (p, om, sh = 0) => {
+  const c = om.ceiling_coef ? sig(dot(stdApp(fRow(p, om.spec.ceiling, om.stats, sh), om.ceiling_scale), om.ceiling_coef)) : 1;
+  return { ceiling: c, f: c * sig(dot(stdApp(fRow(p, om.spec.timing, om.stats, sh), om.timing_scale), om.timing_coef)) };
+ };
+ function launchHazard(p, om) {
+  const n = launchProbability(p, om), l = launchProbability(p, om, MM.horizon_days);
+  return { ceiling: n.ceiling, f_now: n.f, f_2y: l.f, hazard: clp((l.f - n.f) / max(0.02, 1 - n.f), 0.005, 0.95) };
+ }
+ function classificationScore(ys, pr) {
+  const idx = ys.map((_, i) => i).filter(i => pr[i] !== null), pos = idx.filter(i => ys[i]), neg = idx.filter(i => !ys[i]);
+  const auc = sum(pos, i => sum(neg, j => (pr[i] > pr[j] ? 1 : pr[i] === pr[j] ? 0.5 : 0))) / max(1, pos.length * neg.length);
+  const rk = idx.slice().sort((a, b) => pr[a] - pr[b]);
+  const rel = [0, 1, 2, 3, 4].map(b => { const sl = rk.slice(floor(b * rk.length / 5), floor((b + 1) * rk.length / 5)); return { bin: b + 1, n: sl.length, pred: r4(sum(sl, i => pr[i]) / sl.length), actual: r4(sum(sl, i => ys[i]) / sl.length) }; });
+  return { brier: r4(sum(idx, i => (ys[i] - pr[i]) ** 2) / idx.length), auc: r4(auc), reliability: rel, ece: r4(sum(rel, r => r.n / idx.length * abs(r.pred - r.actual))) };
+ }
+ function evaluateLaunchOdds(clean, ctx) {
+  const ys = clean.map(p => (hasToken(p) ? 1 : 0)), splits = valSplits(clean, p => p.tvl_usd);
+  const run = sp => { let st = null; return runCV(splits, clean.length, (tr, te, out) => { const om = fitLaunchModel(tr.map(i => clean[i]), sp, ctx, st); st = om.theta; te.forEach(i => (out[i] = launchProbability(clean[i], om).f)); }, pr => classificationScore(ys, pr)); };
+  const b = LAUNCH_SPEC, wT = n => ({ ...b, timing: [...b.timing, n] });
+  const rows = [
+   ['Base rate', 'NULL', { ceiling: null, timing: [] }], ['v5 logistic: ln(30+age), undated, EB category, ln TVL', 'BENCH', { ceiling: null, timing: ['log_age', 'undated', 'category_rate', 'log_tvl'] }],
+   ['Cure: ceiling(EB category, undated) x timing(age)', 'CORE', { ...b, timing: ['first_year', 'maturity'] }], ['+ ln TVL in launch timing', 'CORE', b],
+   ['Alt: hard 4-year saturation (legacy hazard = 0)', 'ALT', { ...b, timing: ['first_year', 'four_year', 'log_tvl'] }], ['+ EB chain-ecosystem rate in ceiling', 'AUTO', { ...b, ceiling: [...b.ceiling, 'chain_rate'] }],
+   ['+ raw 7d change in timing (sign audit)', 'AUDITED', wT('raw_7d')], ['+ ln(1 + chains) in timing', 'AUTO', wT('log_chains')],
+   ['Placebo: slug length', 'NOISE', wT('slug_length')], ['Placebo: slug hash', 'NOISE', wT('slug_hash')],
+  ].map(([t, m, sp]) => [t, m, run(sp)]), m = rows[3][2], { cv10, cv5, wf } = m;
+  return {
+   spec: b, n_clean: clean.length, n_wf_test: splits.wf[0].length, calibration_bins: cv10.reliability,
+   tests: rows.map(([term, md, r]) => ({ term, status: gate(md, r, m, 'brier', 1e-3), brier_10: r.cv10.brier, brier_5: r.cv5.brier, brier_wf: r.wf.brier, auc_10: r.cv10.auc, auc_5: r.cv5.auc, auc_wf: r.wf.auc, ece_10: r.cv10.ece, ece_5: r.cv5.ece })),
+   flow_slope: r4(fitLaunchModel(clean, wT('raw_7d'), ctx).timing_coef.at(-1)),
+   brier_10: cv10.brier, brier_5: cv5.brier, brier_wf: wf.brier, auc_10: cv10.auc, auc_5: cv5.auc, auc_wf: wf.auc, ece_10: cv10.ece, ece_5: cv5.ece,
   };
+ }
 
-  function gateStatus(mode, v10, v5, b10, b5, eps) {
-    if (mode === 'AUTO') return v10 < b10 - eps && v5 < b5 - eps ? 'KEPT' : 'DROPPED';
-    return mode === 'NOISE' ? (v10 < b10 && v5 < b5 ? 'LEAK' : 'REJECTED') : mode;
+ function scoreProtocol(p, vm, om, bands, ctx) {
+  const v = max(1, round(exp(predictLogValue(p, vm, ctx)))), h = launchHazard(p, om), bd = k => max(1, round(v * bands[k]));
+  return { tvl_fwd_usd: round(forwardTvl(p, vm.carry, vm.market_g7)), rel_7d: r4(relativeFlow(p, vm.market_g7)), v_cond_usd: v, v_p10_usd: bd('p10'), v_p25_usd: bd('p25'), v_p75_usd: bd('p75'), v_p90_usd: bd('p90'), ceiling: r4(h.ceiling), f_now: r4(h.f_now), f_2y: r4(h.f_2y), hazard_2y: r4(h.hazard), implied_value_usd: max(1, round(v * h.hazard)) };
+ }
+ function computeBootstrapRanks(cands, peers, clean, valSpec, bands, ctx, oddsStart) {
+  let s = MM.bootstrap_seed;
+  const rnd = () => { s = (s + 0x6d2b79f5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const draw = xs => xs.map(() => xs[floor(rnd() * xs.length)]), rks = fromE(cands.map(p => [p.slug, []]));
+  for (let b = 0; b < MM.bootstrap_draws; b++) {
+   const vm = fitValuation(draw(peers), valSpec, ctx), om = fitLaunchModel(draw(clean), LAUNCH_SPEC, ctx, oddsStart);
+   cands.map(p => ({ slug: p.slug, v: scoreProtocol(p, vm, om, bands, ctx).implied_value_usd })).sort((a, b) => b.v - a.v || cmp(a.slug, b.slug)).forEach((it, i) => rks[it.slug].push(i + 1));
   }
+  return fromE(Object.entries(rks).map(([slug, ls]) => [slug, { rank_lo: qnt(asc(ls), 0.1), rank_hi: qnt(asc(ls), 0.9), top10_pct: round(100 * ls.filter(r => r <= 10).length / ls.length) }]));
+ }
+ function nearestCleanPeers(p, peers, count = 4) {
+  const dist = q => abs(log(q.tvl_usd / p.tvl_usd)) + (q.category === p.category ? 0 : sectorOf(q.category) === sectorOf(p.category) ? 1.8 : 4);
+  return peers.map(q => ({ q, d: dist(q) })).sort((a, b) => a.d - b.d || cmp(a.q.slug, b.q.slug)).slice(0, count).map(({ q }) => ({ slug: q.slug, name: q.name, category: q.category, tvl_usd: q.tvl_usd, mcap_usd: q.mcap_usd, mcap_to_tvl: r4(q.mcap_usd / q.tvl_usd) }));
+ }
+ function summarizeGuardedGiants(L, count = 5) {
+  const top = xs => xs.slice().sort((a, b) => b.p.tvl_usd - a.p.tvl_usd || cmp(a.p.slug, b.p.slug)).slice(0, count).map(({ p, reason }) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, reason }));
+  return { live_token: top([...L.peers, ...L.live_excluded_priced, ...L.live_unpriced].map(p => ({ p, reason: 'Token trades: ' + (p.symbol || p.gecko_id) }))), rule_excluded: top(L.rule_excluded), parent_held: top(L.parent_held) };
+ }
 
-  function evaluateValuationCV(peers, asOf) {
-    const n = peers.length, y = peers.map((p) => ln(p.mcap_usd)), { f10, f5 } = makeFolds(peers, (p) => p.mcap_usd), lam = MM.val_lambda_sector;
-    const score = (pr) => {
-      const res = y.map((yi, i) => yi - pr[i]), ae = res.map(abs);
-      const rmse = r4(sqrt(sum(res, (r) => r * r) / n)), mae_x = r4(exp(sum(ae, (a) => a) / n));
-      ae.sort((a, b) => a - b); res.sort((a, b) => a - b);
-      return { rmse, mae_x, med_x: r4(exp(quant(ae, 0.5))), res };
-    };
-    const runSpec = (cols, pen) => cvPair(n, f10, f5, (tr, te, out) => {
-      const trP = tr.map((i) => peers[i]), st = { asOf, medAge: median(trP.map((p) => ageDays(asOf, p.listed_at)).filter((a) => a !== null)) || 700, medG7: medG7Of(trP) };
-      const Xtr = trP.map((p) => buildRow(p, cols, st)), b = fitHuberIRLS(Xtr, tr.map((i) => y[i]), Xtr[0].map((_, d) => (d === 0 || (d === 1 && cols[0]?.startsWith('log')) ? 0 : pen)));
-      te.forEach((i) => { out[i] = dot(buildRow(peers[i], cols, st), b); });
-      return { intercept: b[0], tvl_elasticity: b[1] || 0, sector_offsets: b.slice(2), med_g7: st.medG7 };
-    }, score);
-    const flatM = score(peers.map((p) => ln(max(1, p.tvl_usd * 0.25))));
-    const stM = score(peers.map((p) => ln(max(1, p.tvl_usd * 0.25 * (1 + clamp(p.change_7d ?? 0, -60, 120) / 200) * (0.6 + min(ageDays(asOf, p.listed_at) ?? 365, 1095) / 1095 * 0.4)))));
-    const bs = ['logRelTvl', 'sectors'], specs = [
-      ['Intercept only', 'null', [], 0, 'NULL'], ['+ ln(TVL) power-law', 'core', ['logTvl'], 0, 'KEPT'],
-      ['+ Rel-7d TVL & sectors', 'core', bs, lam, 'KEPT'], ['+ Raw 7d slope (unadj)', 'cand', [...bs, 'g7'], lam, 'AUTO'],
-      ['+ ln(30 + age_days)', 'cand', [...bs, 'logAge'], lam, 'AUTO'], ['+ ln(1 + chains)', 'cand', [...bs, 'logCh'], lam, 'AUTO'],
-      ['Placebo: slug length', 'noise', [...bs, 'noiseLen'], lam, 'NOISE'], ['Placebo: slug hash', 'noise', [...bs, 'noiseHash'], lam, 'NOISE']
-    ];
-    const res = specs.map((s) => runSpec(s[2], s[3])), rSec = res[2], oof = rSec.cv10.res, b10 = rSec.cv10.rmse, b5 = rSec.cv5.rmse;
-    const mk = (term, kind, status, a, b) => ({ term, kind, status, rmse_10: a.rmse, rmse_5: b.rmse, med_x_10: a.med_x, mae_x_10: a.mae_x });
-    const tests = [mk('Starter radar-1 (0.25x TVL*g*m)', 'baseline', 'BENCH', stM, stM), mk('Flat 0.25x TVL', 'baseline', 'BENCH', flatM, flatM),
-      ...specs.map((s, i) => mk(s[0], s[1], gateStatus(s[4], res[i].cv10.rmse, res[i].cv5.rmse, b10, b5, 0.005), res[i].cv10, res[i].cv5))];
-    const bands = Object.fromEntries([['p10', 0.1], ['p25', 0.25], ['p50', 0.5], ['p75', 0.75], ['p90', 0.9]].map(([k, q]) => [k, r4(exp(quant(oof, q)))]));
-    const g7v = peers.map((p) => p.change_7d).filter((g) => g !== null);
-    const g7B = fitHuberIRLS(peers.map((p) => buildRow(p, ['logTvl', 'sectors', 'g7'], { asOf, medAge: 700, medG7: 0 })), y, [0, 0, lam, lam, lam, lam, lam, lam]);
-    const g7_audit = { neg: g7v.filter((g) => g < 0).length, total: g7v.length, med: r4(median(g7v)), slope: r4(g7B[7]) };
-    return { tests, bands, g7_audit, fold_models: rSec.foldModels, starter_rmse: stM.rmse, starter_med_x: stM.med_x, model_rmse_10: b10, model_rmse_5: b5, model_mae_x: rSec.cv10.mae_x, model_med_x: rSec.cv10.med_x };
-  }
-
-  function buildOddsStats(tr, asOf) {
-    const ages = [], catMap = {};
-    let tok = 0;
-    for (const p of tr) {
-      const a = ageDays(asOf, p.listed_at), y = hasRecordedToken(p) ? 1 : 0, c = p.category || 'Other';
-      if (a !== null) ages.push(a);
-      tok += y;
-      const e = catMap[c] || (catMap[c] = [0, 0]);
-      e[0] += y; e[1] += 1;
-    }
-    const gR = clamp(tok / max(1, tr.length), 0.05, 0.95);
-    return { asOf, medAge: median(ages) || 500, globalRate: gR, globalLogit: ln(gR / (1 - gR)), catMap };
-  }
-
-  function stdFit(rows) {
-    const n = rows.length, d = rows[0].length, mu = zeros(d), sd = Array(d).fill(1);
-    for (let j = 1; j < d; j++) {
-      mu[j] = sum(rows, (r) => r[j]) / n;
-      sd[j] = sqrt(sum(rows, (r) => (r[j] - mu[j]) ** 2) / n) || 1;
-    }
-    return { mu, sd };
-  }
-  const stdApp = (r, sc) => r.map((v, j) => (j === 0 ? 1 : (v - sc.mu[j]) / sc.sd[j]));
-
-  function fitTokenOdds(clean, asOf) {
-    const cols = ['logAge', 'noDate', 'ebCat', 'logTvl'], st = buildOddsStats(clean, asOf);
-    const Xr = clean.map((p) => buildRow(p, cols, st, true)), sc = stdFit(Xr);
-    const beta = fitLogisticL2(Xr.map((r) => stdApp(r, sc)), clean.map((p) => (hasRecordedToken(p) ? 1 : 0)));
-    return { cols, beta, mu: sc.mu, sd: sc.sd, stats: st, n_clean: clean.length };
-  }
-
-  const predictOddsProb = (p, om, aOv, ndOv) => sigmoid(dot(stdApp(buildRow(p, om.cols, om.stats, false, aOv, ndOv), om), om.beta));
-
-  function launchHazard2y(p, om) {
-    const a0 = ageDays(om.stats.asOf, p.listed_at), baseA = a0 === null ? MM.legacy_age_days : a0, nd = a0 === null ? 1 : 0;
-    const f0 = predictOddsProb(p, om, baseA, nd), f1 = predictOddsProb(p, om, baseA + MM.hazard_horizon_days, nd);
-    return { f_now: f0, f_2y: f1, hazard_2y: clamp((f1 - f0) / max(0.05, 1 - f0), 0.03, 0.92) };
-  }
-
-  function evaluateOddsCV(clean, asOf) {
-    const n = clean.length, y = clean.map((p) => (hasRecordedToken(p) ? 1 : 0)), { f10, f5 } = makeFolds(clean, (p) => p.tvl_usd);
-    const score = (probs) => {
-      let br = 0, ll = 0, wins = 0, ece = 0;
-      const pos = [], neg = [], bins = [];
-      for (let i = 0; i < n; i++) {
-        const pr = clamp(probs[i], 1e-6, 1 - 1e-6);
-        br += (y[i] - pr) ** 2; ll -= y[i] * ln(pr) + (1 - y[i]) * ln(1 - pr); (y[i] ? pos : neg).push(pr);
-      }
-      for (const a of pos) for (const b of neg) wins += a > b ? 1 : a === b ? 0.5 : 0;
-      const pairs = probs.map((pr, i) => [pr, y[i]]).sort((u, v) => u[0] - v[0]);
-      for (let bi = 0; bi < 5; bi++) {
-        const sl = pairs.slice(Math.floor(bi * n / 5), Math.floor((bi + 1) * n / 5));
-        const mp = sum(sl, (x) => x[0]) / sl.length, my = sum(sl, (x) => x[1]) / sl.length;
-        ece += sl.length / n * abs(mp - my); bins.push({ bin: bi + 1, n: sl.length, pred: r4(mp), actual: r4(my) });
-      }
-      return { brier: r4(br / n), ll: r4(ll / n), auc: r4(wins / max(1, pos.length * neg.length)), ece: r4(ece), bins };
-    };
-    const runSpec = (cols) => cvPair(n, f10, f5, (tr, te, out) => {
-      const trP = tr.map((i) => clean[i]), st = buildOddsStats(trP, asOf), Xr = trP.map((p) => buildRow(p, cols, st, true)), sc = stdFit(Xr);
-      const b = fitLogisticL2(Xr.map((r) => stdApp(r, sc)), tr.map((i) => y[i]));
-      te.forEach((i) => { out[i] = sigmoid(dot(stdApp(buildRow(clean[i], cols, st, false), sc), b)); });
-      return { cols, beta: b, mu: sc.mu, sd: sc.sd, stats: st };
-    }, score);
-    const core = ['logAge', 'noDate', 'ebCat', 'logTvl'], specs = [
-      ['Base rate (intercept)', 'null', [], 'NULL'], ['+ ln(30 + age) & legacy', 'core', ['logAge', 'noDate'], 'KEPT'],
-      ['+ EB category rate', 'core', ['logAge', 'noDate', 'ebCat'], 'KEPT'], ['+ ln(TVL)', 'core', core, 'KEPT'],
-      ['+ Raw 7d change (audited)', 'cand', [...core, 'g7'], 'AUDITED'], ['+ ln(1 + chains)', 'cand', [...core, 'logCh'], 'AUTO'],
-      ['Placebo: slug length', 'noise', [...core, 'noiseLen'], 'NOISE'], ['Placebo: slug hash', 'noise', [...core, 'noiseHash'], 'NOISE']
-    ];
-    const res = specs.map((s) => runSpec(s[2])), rT = res[3], b10 = rT.cv10.brier, b5 = rT.cv5.brier;
-    const tests = specs.map((s, i) => ({ term: s[0], kind: s[1], status: gateStatus(s[3], res[i].cv10.brier, res[i].cv5.brier, b10, b5, 0.001), brier_10: res[i].cv10.brier, brier_5: res[i].cv5.brier, ll_10: res[i].cv10.ll, auc_10: res[i].cv10.auc }));
-    return { tests, calibration_bins: rT.cv10.bins, fold_models: rT.foldModels, base_brier: res[0].cv10.brier, model_brier_10: b10, model_brier_5: b5, model_ll_10: rT.cv10.ll, model_auc_10: rT.cv10.auc, model_ece: rT.cv10.ece };
-  }
-
-  function computeRankStability(cands, valFolds, oddsFolds, bands) {
-    const mins = {}, maxs = {};
-    cands.forEach((p) => { mins[p.slug] = Infinity; maxs[p.slug] = 0; });
-    for (let f = 0; f < min(valFolds.length, oddsFolds.length); f++) {
-      cands.map((p) => ({ slug: p.slug, v: scoreProtocol(p, valFolds[f], oddsFolds[f], bands).implied_value_usd }))
-        .sort((a, b) => b.v - a.v || cmpSlug(a.slug, b.slug))
-        .forEach((it, idx) => { const rk = idx + 1; if (rk < mins[it.slug]) mins[it.slug] = rk; if (rk > maxs[it.slug]) maxs[it.slug] = rk; });
-    }
-    return { mins, maxs };
-  }
-
-  function nearestPricedPeers(p, priced, count = 4) {
-    const sec = sectorOf(p.category), logT = ln(max(1, p.tvl_usd));
-    return priced.map((q) => ({ q, d: abs(ln(max(1, q.tvl_usd)) - logT) + (q.category === p.category ? 0 : sectorOf(q.category) === sec ? 0.45 : 2.6) + (exclusionReason(q) ? 0.8 : 0) }))
-      .sort((a, b) => a.d - b.d || cmpSlug(a.q.slug, b.q.slug)).slice(0, count)
-      .map(({ q }) => ({ slug: q.slug, name: q.name, category: q.category, tvl_usd: q.tvl_usd, mcap_usd: q.mcap_usd, ratio: r4(q.mcap_usd / max(1, q.tvl_usd)) }));
-  }
-
-  function scoreProtocol(p, vm, om, bands) {
-    const v = max(1, round(exp(predictValLog(p, vm)))), h = launchHazard2y(p, om);
-    return { v_cond_usd: v, v_p25_usd: max(1, round(v * bands.p25)), v_p75_usd: max(1, round(v * bands.p75)), f_now: r4(h.f_now), f_2y: r4(h.f_2y), hazard_2y: r4(h.hazard_2y), implied_value_usd: max(1, round(v * h.hazard_2y)) };
-  }
-
-  const api = { SECTORS, SECTOR_LABELS, MODEL_META: MM, r4, cmpSlug, ageDays, sectorOf, hasRecordedToken, exclusionReason, classifyUniverse, fitHuberIRLS, fitHuberValuation, predictValLog, evaluateValuationCV, fitLogisticL2, fitTokenOdds, predictOddsProb, launchHazard2y, evaluateOddsCV, computeRankStability, nearestPricedPeers, scoreProtocol };
-  if (typeof module === 'object' && module.exports) module.exports = api; else root.TokenRadarModel = api;
+ const api = { MODEL_META: MM, SECTORS, LAUNCH_SPEC, VALUATION_SPEC, round4: r4, compareSlugs: cmp, ageDays, sectorOf, hasToken, exclusionReason, classifyUniverse, modelContext, relativeFlow, forwardTvl, fitValuation, predictLogValue, evaluateValuation, fitLaunchModel, launchProbability, launchHazard, evaluateLaunchOdds, scoreProtocol, computeBootstrapRanks, nearestCleanPeers, summarizeGuardedGiants };
+ if (typeof module === 'object' && module.exports) module.exports = api; else root.TokenRadarModel = api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

@@ -1,6 +1,6 @@
-// Token Launch Radar — Node 22 entrypoint (standard library only).
-// Executes the exact dashboard/model.js and dashboard/farm.js modules shipped to /output/dashboard/
-// so board.json, data.js, and the static browser page share one single source of truth.
+// Token Launch Radar (peer-hazard-v6) — Node 22 entrypoint, standard library only.
+// Runs the exact dashboard/model.js and dashboard/farm.js shipped to /output/dashboard/, so board.json,
+// data.js and the static page share one source of truth. Output is byte-identical run to run.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -30,6 +30,7 @@ if (!existsSync(inputFile)) {
   process.exit(2);
 }
 
+const startedAt = performance.now();
 const outDir = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
 const { board, radar } = buildRadar(snapshot);
@@ -61,9 +62,21 @@ function copyPlainFiles(from: string, to: string): string[] {
 const dashFiles = copyPlainFiles(join(here, 'dashboard'), join(outDir, 'dashboard'));
 const shotFiles = copyPlainFiles(join(here, 'screenshots'), join(outDir, 'screenshots'));
 
+function summary(dossierNote: string): string {
+  const c = radar.counts, va = radar.val_audit, oa = radar.odds_audit;
+  return [
+    `token-radar ${radar.model_meta.version}: ${c.total} protocols -> ${c.board} ranked (${c.watchlist} watchlist + ${c.early} early), ` +
+      `${c.live_total} live (${c.live_clean_priced} clean priced peers), ${c.excluded_total} excluded (${c.rule_excluded} rule + ${c.parent_held} parent-held)`,
+    `  value: Huber on ${va.n_peers} clean peers, 7d carry ${va.carry}w | RMSE 10-CV ${va.rmse_10} 5-CV ${va.rmse_5} walk-forward ${va.rmse_wf} (median ${va.med_x_wf}x)`,
+    `  odds:  cure-rate on ${oa.n_clean} clean | Brier 10-CV ${oa.brier_10} 5-CV ${oa.brier_5} | AUC ${oa.auc_10}/${oa.auc_5} | ECE ${(oa.ece_10 * 100).toFixed(1)}%`,
+    `  farm @ $${radar.farm_defaults.deposit_usd}: ${c.verdicts.farm} farm, ${c.verdicts.selective} selective, ${c.verdicts.pass} pass`,
+    `  dashboard=${dashFiles.length} files, screenshots=${shotFiles.length}, ${dossierNote}, ${Math.round(performance.now() - startedAt)} ms`,
+  ].join('\n') + '\n';
+}
+
 if (shotFiles.length < 3) {
   if (process.argv.includes('--allow-no-screenshots')) {
-    process.stdout.write(`token-radar: wrote board.json (${board.length} rows) & data.js (screenshots deferred)\n`);
+    process.stdout.write(summary('dossier skipped (no screenshots)'));
     process.exit(0);
   }
   process.stderr.write(`token-radar: screenshots/ has ${shotFiles.length} file(s); need 3 to 4 PNG/JPEG captures\n`);
@@ -83,10 +96,4 @@ const dossierBytes = buildDossier(outDir, {
   dashboard: DASHBOARD_CAPS,
 });
 writeFileSync(join(outDir, 'dossier.json'), dossierBytes);
-
-const farmable = board.filter((r: { farm_verdict: string }) => r.farm_verdict === 'farm').length;
-process.stdout.write(
-  `token-radar: ${radar.counts.total} protocols -> ${radar.counts.board} ranked (${radar.counts.watchlist} WL + ${radar.counts.early} early), ` +
-    `${radar.counts.live_total} live, ${radar.counts.excluded_total} excluded | +EV@$2.5k: ${farmable}\n` +
-    `token-radar: dashboard=${dashFiles.length} files, screenshots=${shotFiles.length}, dossier=${dossierBytes.length} bytes\n`,
-);
+process.stdout.write(summary(`dossier=${dossierBytes.length} bytes`));

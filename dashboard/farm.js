@@ -1,73 +1,75 @@
-// Token Launch Radar — lowest-gas rail routing, 30-category farm playbooks & net-of-cost EV.
+// Token Launch Radar farm plans: cheapest chain, category cadence, exact costed & timed steps, net $/hr.
 (function (root) {
-  'use strict';
+ 'use strict';
+ const DP = { deposit_usd: 2500, airdrop_pct: 8, hurdle_apr: 0, min_hourly_usd: 15 };
+ const CT = { alt_l1: { rank: 0, label: 'Fast Alt-L1', setup: 0.2, touch: 0.08, exit: 0.15 }, l2: { rank: 1, label: 'L2 rollup', setup: 0.6, touch: 0.25, exit: 0.45 }, bitcoin: { rank: 2, label: 'Bitcoin L1', setup: 8.5, touch: 2.5, exit: 6 }, ethereum: { rank: 3, label: 'Ethereum L1', setup: 12, touch: 6.5, exit: 9 } };
+ const L2 = new Set('Base,Arbitrum,Optimism,zkSync Era,Ink,Scroll,Linea,Mantle,Blast,Unichain,Katana,Polygon,Corn,Plume Mainnet,Mezo,BSquared,Robinhood Chain'.split(','));
+ const tierOf = c => (c === 'Ethereum' ? 'ethereum' : c === 'Bitcoin' ? 'bitcoin' : L2.has(c) ? 'l2' : 'alt_l1');
+ const PLAYBOOKS = [
+  [/dex|liquidity manager/, 'active', 30, 0.3, 'add {D} to a stable/major pool on {N} in a +/-2% range', 're-center the range and route one $100 swap', 'remove liquidity'],
+  [/deriv|perp|option|synthet|interest rate/, 'active', 35, 0.2, 'post {D} USDC margin on {N}, delta-hedged under 2x', 'place 2-3 maker orders (~$1,000 notional)', 'close the hedge and withdraw'],
+  [/predict/, 'active', 30, 0.2, 'fund {D} USDC on {N} and quote 3 liquid markets', 'settle resolved markets and re-quote', 'cancel quotes and withdraw'],
+  [/^chain$/, 'active', 10, 0.1, "bridge {D} USDC to {N} and supply it to the chain's largest pool", 'make 2 native transactions (swap + supply)', 'bridge back'],
+  [/basis/, 'passive', 20, 0, "mint {D} of {N}'s delta-neutral basis asset and stake it", 'check funding and restake rewards', 'unstake and redeem'],
+  [/rwa/, 'passive', 20, 0, 'pass {N} onboarding (KYC if required) and subscribe {D} to its tokenized fund', 'reinvest the monthly distribution', 'redeem at the next window'],
+  [/cdp|stable|reserve/, 'passive', 20, 0, "mint or swap {D} into {N}'s stablecoin and stake it in savings", 'restake accrued savings yield', 'unstake and swap to USDC'],
+  [/restak|staking|btc|collateral markets/, 'passive', 10, 0, 'stake {D} of the native asset through {N}', 're-delegate to the top-uptime operator', 'unbond and claim'],
+  [/lend|collateral/, 'passive', 5, 0, 'supply {D} USDC to {N}, any borrow under 25% LTV', 'roll supply into the highest-utilization market', 'repay and withdraw'],
+  [/pay|card/, 'passive', 10, 0, 'open a {N} account and route {D} through its rail', 'make one routine payment', 'withdraw the balance'],
+  [/insur/, 'passive', 5, 0, "underwrite {D} in {N}'s cover pool", 'renew or rebalance cover', 'withdraw after cooldown'],
+  [/./, 'passive', 5, 0, "deposit {D} USDC into {N}'s largest vault", 'move to the best-yielding vault at the epoch roll', 'withdraw'],
+ ];
+ const { max, ceil, round } = Math, clp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v), cents = d => round(d * 100);
+ const commas = s => s.replace(/\B(?=(\d{3})+(?!\d))/g, ','), usd = c => '$' + commas((c / 100).toFixed(2)), wUsd = d => '$' + commas(String(round(d)));
+ const cap = t => t[0].toUpperCase() + t.slice(1), playbookFor = c => PLAYBOOKS.find(([m]) => m.test((c || 'other').toLowerCase()));
+ const holdWindowDays = a => (a == null ? 30 : a < 180 ? 60 : a < 540 ? 45 : 30);
+ const momentumOf = g => (g == null ? 'steady' : g >= 5 ? 'inflow' : g <= -10 ? 'outflow' : 'steady');
 
-  const DEFAULT_PARAMS = { deposit_usd: 2500, airdrop_pct: 8.0, hurdle_apr: 0.0 };
-  const CHAIN_TIERS = { alt_l1_fast: [0, 'Fast Alt-L1', 0.2, 0.08, 0.15, 18], l2_rollup: [1, 'L2 Rollup', 0.65, 0.25, 0.5, 15], bitcoin_l1: [2, 'Bitcoin L1', 8.5, 2.5, 6, 30], ethereum_l1: [3, 'Ethereum L1', 14, 4.5, 9, 25] };
-  const L2_SET = new Set('Base,Arbitrum,Optimism,zkSync Era,Ink,Scroll,Linea,Mantle,Blast,Unichain,Katana,Polygon,Corn,Plume Mainnet,Mezo,BSquared,Robinhood Chain'.split(','));
-  const PLAYBOOKS = [
-    [/risk curator/, 'Deposit {D} USDC in a flagship {N} vault on {C}{X}; hold shares.', 'Check utilization weekly; split across 2 {C} markets.', '~13% of risk curators launch tokens; verify points first.'],
-    [/capital allocator/, 'Deposit {D} in {N}\'s core vault on {C}{X}.', 'Rotate 10% across {N} vaults weekly to span epochs.', 'Check {N} withdrawal queues before locking.'],
-    [/dex|liquidity manager/, 'Seed {D} in a liquid stable/major LP on {N} ({C}){X}.', 'Run one $50-$100 swap weekly; re-center LP.', 'Weigh swap APR vs IL; prefer correlated pairs.'],
-    [/lending|uncollateralized/, 'Supply {D} USDC/major on {N} ({C}){X}; borrow 25% LTV.', 'Keep health factor >2.2; roll a small borrow weekly.', 'Cap LTV <35% so a 30% wick avoids liquidation.'],
-    [/cdp|collateral/, 'Deposit {D} in a {N} vault on {C}{X}; mint <=35% LTV.', 'Check collateral ratio and stability fee weekly.', 'Verify peg depth and redemption rules on {N}.'],
-    [/deriv|perp|interest rate/, 'Deposit {D} USDC margin on {N} ({C}); open hedged <2x.', 'Post 2-3 maker limit orders weekly for organic OI.', 'Cap fee burn <0.35% of margin; watch funding.'],
-    [/basis/, 'Mint/stake {D} of {N}\'s basis-yield asset on {C}{X}.', 'Confirm positive funding; log weekly points.', 'Negative funding compresses yield; exit if backing slips.'],
-    [/rwa/, 'Complete KYC and mint/hold {D} of {N} RWA on {C}{X}.', 'Hold RWA in self-custody across monthly epochs.', 'Verify jurisdiction, KYC, and redemption windows.'],
-    [/stable/, 'Mint/swap {D} of {N}\'s stable on {C}{X}; stake in savings.', 'Confirm peg depth; run one stake update weekly.', 'Monitor collateral backing and liquidity on {C}.'],
-    [/restak|staking pool/, 'Stake {D} native asset via {N} on {C}; keep receipt.', 'Check validator uptime and points weekly.', 'Factor 7-21d unbonding cooldowns into planning.'],
-    [/btc/, 'Deposit {D} BTC collateral in {N} on {C}; deploy receipt.', 'Verify proof-of-reserve; touch pool every 10-14d.', 'BTC bridges add signer risk; cap size.'],
-    [/prediction/, 'Fund {D} USDC on {N} ({C}); quote 3 balanced markets.', 'Settle matured markets; post 2-3 limits weekly.', 'Skip wide-spread binary markets with -EV variance.'],
-    [/chain/, 'Bridge {D} onto {N} ({C}) via canonical bridge to core pool.', 'Run 2-3 native txs across distinct contracts weekly.', 'Keep native gas on {N} to exit post-snapshot.'],
-    [/payment|card/, 'Fund {D} into {N} on {C} and open a verified payment rail.', 'Route 1-2 routine transfers weekly (no loops).', 'Payment rails rarely drop tokens; size lightly.'],
-    [/insurance/, 'Supply {D} underwriting liquidity or cover on {N} ({C}).', 'Review claim ratios and renew coverage cleanly.', 'Underwriting pools carry tail exploit risk.'],
-    [/governance|index|cedefi/, 'Allocate {D} into {N}\'s core vault on {C}{X}; register.', 'Join weekly epoch votes, locks, or restake cycles.', 'Match lockup cliffs on {N} to your {H}d horizon.']
+ function chainProfile(chains) {
+  const ls = chains && chains.length ? chains : ['Ethereum'];
+  const chain = ls.reduce((b, c) => (CT[tierOf(c)].rank < CT[tierOf(b)].rank ? c : b), ls[0]);
+  return { chain, tier: CT[tierOf(chain)], off_ethereum: ls.includes('Ethereum') && chain !== 'Ethereum' };
+ }
+ function planSteps(row, params) {
+  const { name, chains, rel_7d } = row, [, cadence, spreadBps, touchFee, enter, touch, exit] = playbookFor(row.category), { chain, tier } = chainProfile(chains);
+  const deposit = max(50, Number(params.deposit_usd) || DP.deposit_usd), hold = holdWindowDays(row.age_days);
+  const active = cadence === 'active', weeks = ceil(hold / 7), touches = active ? weeks : ceil(hold / 30), tMin = active ? 10 : 8;
+  const spr = cents(deposit * spreadBps / 1e4), inSpr = ceil(spr / 2), outSpr = spr - inSpr;
+  const appG = cents(tier.setup * .4), depG = cents(tier.setup) - appG, tG = cents(tier.touch), fee = cents(touchFee), exG = cents(tier.exit);
+  const fill = t => t.replace('{D}', wUsd(deposit)).replace('{N}', name);
+  const fl = rel_7d == null ? 'no 7d data' : `${rel_7d >= 0 ? '+' : ''}${rel_7d.toFixed(1)} pts vs market`;
+  const mk = (title, action, gas, spread, active_min, hold_days, cost_label, time_label) => ({ title, action, cost_usd: (gas + spread) / 100, gas, spread, cost_label, active_min, hold_days, time_label });
+  const steps = [
+   mk('Fund & approve', `Withdraw ${wUsd(deposit)} USDC from an exchange to a fresh ${chain} wallet and approve ${name}`, appG, 0, 10, 0, `${usd(appG)} approve gas`, '10 min'),
+   mk('Enter', `${cap(fill(enter))} on ${chain}${momentumOf(rel_7d) === 'outflow' ? `; 7d TVL ${fl}, so deposit half and add the rest once it steadies` : ''}`, depG, inSpr, 15, 0, `${usd(depG)} gas + ${usd(inSpr)} spread`, '15 min'),
+   mk(active ? 'Weekly touch' : 'Epoch rebalance', `${active ? 'Each week' : 'Every 30 days'}, ${fill(touch)} on ${name} (${tier.label})`, touches * tG, touches * fee, touches * tMin, hold, fee ? `${touches} x (${usd(tG)} gas + ${usd(fee)} fee)` : `${touches} x ${usd(tG)} gas`, `${touches} x ${tMin} min over ${hold} days`),
+   mk('Monitor off-chain', `Check ${name} points and 7d TVL weekly (${fl}); exit early if it trails the market by 10+ pts`, 0, 0, weeks * 3, hold, 'no transactions', `${weeks} x 3 min, hold ${hold} days`),
+   mk('Exit & clean up', `${cap(exit)} on ${chain}, revoke approvals, claim only via ${name}'s official domain`, exG, outSpr, 12, 0, `${usd(exG)} gas + ${usd(outSpr)} spread`, `12 min on day ${hold}`),
   ];
-  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v), r2 = (v) => Math.round(v * 100) / 100, f2 = (v) => v.toFixed(2);
-  const tierFor = (ch) => (ch === 'Ethereum' ? 'ethereum_l1' : ch === 'Bitcoin' ? 'bitcoin_l1' : L2_SET.has(ch) ? 'l2_rollup' : 'alt_l1_fast');
-  const holdWindowDays = (age) => (age == null ? 30 : age < 180 ? 60 : age < 540 ? 45 : 30);
-  const momentumFlag = (g7) => (g7 == null ? 'stable' : g7 >= 5 ? 'inflow' : g7 <= -10 ? 'outflow' : 'stable');
-
-  function chainProfile(chains) {
-    let best = chains?.[0] || 'primary chain', bt = chains?.length ? tierFor(best) : 'alt_l1_fast';
-    for (let i = 1; chains && i < chains.length; i++) { const t = tierFor(chains[i]); if (CHAIN_TIERS[t][0] < CHAIN_TIERS[bt][0]) { best = chains[i]; bt = t; } }
-    const secondary = chains?.length >= 3 ? chains.find((c) => c !== best && tierFor(c) !== 'ethereum_l1') || null : null;
-    const [, tier_label, setup_gas, weekly_gas, exit_gas, slip_bps] = CHAIN_TIERS[bt];
-    return { chain: best, tier: bt, tier_label, secondary, saved_l1: !!(chains?.[0] === 'Ethereum' && best !== 'Ethereum'), setup_gas, weekly_gas, exit_gas, slip_bps };
-  }
-
-  function computeFarmEconomics(row, p = DEFAULT_PARAMS) {
-    const dep = Math.max(50, Number(p.deposit_usd) || 2500), drop = clamp(Number(p.airdrop_pct) || 8, 0.5, 25), drag = clamp(Number(p.hurdle_apr ?? 0), 0, 25);
-    const cp = chainProfile(row.chains), hold = holdWindowDays(row.age_days), wks = Math.max(2, Math.ceil(hold / 7));
-    const fwdTvl = Math.max(1e5, row.tvl_usd * (1 + clamp(row.change_7d ?? 0, -25, 40) / 200));
-    const share = dep / (fwdTvl + dep), pool = row.implied_value_usd * drop / 100, gross = pool * share, c = (row.category || '').toLowerCase();
-    const bps = cp.slip_bps + (/perp|deriv|leverag/.test(c) ? 20 : /dex|liquidity|predict/.test(c) ? 15 : 0);
-    const slip = dep * bps / 1e4, gas = cp.setup_gas + cp.weekly_gas * wks + cp.exit_gas, direct = gas + slip;
-    const opp = dep * drag / 100 * hold / 365, total = direct + opp, net = gross - total;
-    const rate = pool / fwdTvl - bps / 1e4 - drag / 100 * hold / 365, mom = momentumFlag(row.change_7d);
-    const verdict = net > 0 && row.hazard_2y >= 0.28 && mom !== 'outflow' ? 'farm' : gross > direct * 0.75 && row.hazard_2y >= 0.2 ? 'selective' : 'pass';
-    return { deposit_usd: dep, hold_days: hold, weeks: wks, active_hrs: r2((35 + wks * 10) / 60), chain: cp.chain, chain_tier: cp.tier_label, saved_l1: cp.saved_l1, fwd_tvl_usd: Math.round(fwdTvl), pool_share_bps: r2(share * 1e4), gross_ev: r2(gross), gas_cost: r2(gas), friction_cost: r2(slip), direct_cost: r2(direct), opp_cost: r2(opp), total_cost: r2(total), net_ev: r2(net), roi_pct: r2(net / dep * 100), breakeven_deposit: rate > 1e-6 ? Math.ceil(gas / rate) : null, momentum: mom, verdict };
-  }
-
-  function categoryPlaybook(row, dep, ch, sec) {
-    const c = (row.category || '').toLowerCase(), hold = holdWindowDays(row.age_days), x = sec ? ` (split 20% to ${sec} for multichain)` : '';
-    const hit = PLAYBOOKS.find((pb) => pb[0].test(c)) || [0, `Deposit {D} into {N}'s core ${row.category || 'DeFi'} strategy on {C}{X}; hold receipt.`, 'Verify compounding weekly on {N}.', 'Audit permissions; avoid leverage loops.'];
-    const sub = (s) => s.replace(/\{([DNCXH])\}/g, (_, k) => ({ D: dep, N: row.name, C: ch, X: x, H: hold }[k]));
-    return { entry: sub(hit[1]), weekly: sub(hit[2]), risk: sub(hit[3]) };
-  }
-
-  const stepToString = (st) => { const s = `${st.action} Cost: ${st.cost}. Time: ${st.time}.`; return s.length > 600 ? s.slice(0, 596) + '...' : s.length < 20 ? s + ' Verify on-chain.' : s; };
-
-  function buildFarmSteps(row, rawP = DEFAULT_PARAMS) {
-    const e = computeFarmEconomics(row, rawP), cp = chainProfile(row.chains), dep = `$${Math.round(e.deposit_usd).toLocaleString('en-US')}`;
-    const pb = categoryPlaybook(row, dep, cp.chain, cp.secondary), rail = cp.saved_l1 ? ' (off Eth L1)' : '', drag = rawP.hurdle_apr ?? 0;
-    const s1 = e.momentum === 'outflow' ? ['Outflow risk gate', `7d TVL fell ${Math.abs(row.change_7d).toFixed(1)}% on ${row.name}: probe 50% on ${cp.chain}${rail}; check peg/contract health before ${dep}.`, '$0 audit', '10m']
-      : e.momentum === 'inflow' ? ['Momentum & dilution', `7d TVL rose +${row.change_7d.toFixed(1)}% on ${row.name}: fund isolated wallet on ${cp.chain}${rail} early before dilution trims ${e.pool_share_bps.toFixed(3)} bps share.`, `$${f2(cp.setup_gas)} gas`, '8m']
-      : ['Isolated wallet & rail', `Fund isolated wallet on ${cp.chain} (${cp.tier_label})${rail} with ${dep} + $${Math.max(4, Math.ceil(e.gas_cost * 1.5))} native gas.`, `$${f2(cp.setup_gas)} gas`, '8m'];
-    const steps = [s1, [`Core ${row.category || 'DeFi'} position`, pb.entry, `${dep} + ~$${f2(cp.setup_gas)} gas & $${f2(e.friction_cost)} slip`, '15m'], ['Recurring cadence', pb.weekly, `~$${f2(cp.weekly_gas)}/wk (~$${f2(cp.weekly_gas * e.weeks)}/${e.weeks}w)`, '10m/wk'], ['Snapshot hold & risk', `Hold ${e.hold_days}d across snapshots. ${pb.risk}`, drag > 0 ? `$${f2(e.opp_cost)} drag @ ${drag}%` : '$0 net drag (base APY)', `${e.hold_days}d`], ['Claim hygiene & unwind', `Verify ${row.name} docs, claim via official URLs, revoke approvals, unwind.`, `~$${f2(cp.exit_gas)} exit (direct ~$${f2(e.direct_cost)})`, '12m']].map(([title, action, cost, time]) => ({ title, action, cost, time }));
-    return { economics: e, steps, strings: steps.map(stepToString) };
-  }
-
-  const api = { DEFAULT_PARAMS, CHAIN_TIERS, chainProfile, holdWindowDays, momentumFlag, computeFarmEconomics, buildFarmSteps, stepToString };
-  if (typeof module === 'object' && module.exports) module.exports = api; else root.TokenRadarFarm = api;
+  return { steps, deposit, hold, weeks, touches, chain, tier, cadence, spreadBps };
+ }
+ function computeFarmEconomics(row, params = DP, pl = planSteps(row, params)) {
+  const { deposit, hold, steps } = pl, tot = k => steps.reduce((a, s) => a + s[k], 0);
+  const drop = clp(Number(params.airdrop_pct) || DP.airdrop_pct, .5, 25), hurdle = clp(Number(params.hurdle_apr ?? DP.hurdle_apr), 0, 25);
+  const tvlFwd = max(1e5, row.tvl_fwd_usd || row.tvl_usd), share = deposit / (tvlFwd + deposit), pool = row.implied_value_usd * drop / 100;
+  const gross = pool * share, direct = (tot('gas') + tot('spread')) / 100, opp = deposit * hurdle / 100 * hold / 365, net = gross - direct - opp;
+  const aMin = tot('active_min'), perHr = net / (aMin / 60), mom = momentumOf(row.rel_7d), r2 = v => round(v * 100) / 100;
+  const margin = pool / tvlFwd - pl.spreadBps / 1e4 - hurdle / 100 * hold / 365, fixed = (tot('gas') + steps[2].spread) / 100;
+  const ethG = CT.ethereum.setup + pl.touches * CT.ethereum.touch + CT.ethereum.exit;
+  return {
+   deposit_usd: deposit, hold_days: hold, weeks: pl.weeks, touches: pl.touches, cadence: pl.cadence, chain: pl.chain, chain_tier: pl.tier.label,
+   l1_saving_usd: chainProfile(row.chains).off_ethereum ? r2(ethG - tot('gas') / 100) : 0, tvl_fwd_usd: round(tvlFwd), pool_share_bps: round(share * 1e7) / 1e3,
+   airdrop_pool_usd: round(pool), gross_ev: r2(gross), gas_cost: tot('gas') / 100, friction_cost: tot('spread') / 100, direct_cost: direct,
+   opp_cost: r2(opp), total_cost: r2(direct + opp), net_ev: r2(net), active_min: aMin, active_hrs: r2(aMin / 60), net_per_hr: r2(perHr),
+   roi_pct: r2(net / deposit * 100), breakeven_deposit: margin > 1e-9 ? ceil(fixed / margin) : null, momentum: mom,
+   verdict: net > 0 && perHr >= (params.min_hourly_usd ?? DP.min_hourly_usd) && mom !== 'outflow' ? 'farm' : net > 0 ? 'selective' : 'pass',
+  };
+ }
+ const stepText = s => `${s.title}: ${s.action}. Cost: ${usd(s.gas + s.spread)} (${s.cost_label}). Time: ${s.time_label}.`;
+ function buildFarmPlan(row, params = DP) {
+  const pl = planSteps(row, params);
+  return { economics: computeFarmEconomics(row, params, pl), strings: pl.steps.map(stepText), steps: pl.steps.map(({ gas, spread, ...step }) => step) };
+ }
+ const api = { DEFAULT_PARAMS: DP, CHAIN_TIERS: CT, PLAYBOOKS, chainProfile, playbookFor, holdWindowDays, momentumOf, computeFarmEconomics, buildFarmPlan };
+ if (typeof module === 'object' && module.exports) module.exports = api; else root.TokenRadarFarm = api;
 })(typeof globalThis !== 'undefined' ? globalThis : window);
