@@ -76,6 +76,18 @@ function hazardAgeCurve(candidates: SnapshotProtocol[], oddsModel: unknown, asOf
   }));
 }
 
+// Summarize top-N highest-TVL protocols quarantined off the pre-token board.
+function summarizeGuardedGiants(L: Record<string, unknown[]>, count = 5) {
+  const top = (xs: Lane[]) => xs.slice().sort((a, b) => b.p.tvl_usd - a.p.tvl_usd || model.compareSlugs(a.p.slug, b.p.slug)).slice(0, count)
+    .map(({ p, reason }) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, reason }));
+  const live = [...(L.peers as SnapshotProtocol[]), ...(L.live_excluded_priced as SnapshotProtocol[]), ...(L.live_unpriced as SnapshotProtocol[])];
+  return {
+    live_token: top(live.map((p) => ({ p, reason: 'Token trades: ' + (p.symbol || p.gecko_id) }))),
+    rule_excluded: top(L.rule_excluded as Lane[]),
+    parent_held: top(L.parent_held as Lane[]),
+  };
+}
+
 export function buildRadar(snapshot: Snapshot) {
   const ctx = model.modelContext(snapshot);
   const lanes = model.classifyUniverse(snapshot);
@@ -139,7 +151,7 @@ export function buildRadar(snapshot: Snapshot) {
     val_model: valModel, val_audit: valAudit,
     odds_model: oddsPublic, odds_audit: oddsAudit,
     hazard_curve: hazardAgeCurve(candidates, oddsModel, snapshot.as_of),
-    guarded_giants: model.summarizeGuardedGiants(lanes, 5),
+    guarded_giants: summarizeGuardedGiants(lanes, 5),
     rows, live, excluded,
   };
   return { board, radar };

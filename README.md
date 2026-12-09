@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/parahelox/makefun-token-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/parahelox/makefun-token-radar/reward.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Peer-calibrated DeFi token launch radar (`peer-hazard-v7`) for the sealed DefiLlama protocol universe (`token-radar-01`). Every valuation parameter and 2-year cure-rate launch hazard is fitted directly from the snapshot's own clean protocols, gated by 10-fold CV, 5-fold scale-stratified CV, chronological walk-forward validation, and 4 rejected placebo noise controls, then paired with chain-aware, cent-exact farming playbooks.
+Peer-calibrated DeFi token launch radar (`peer-hazard-v8`) for the sealed DefiLlama protocol universe (`token-radar-01`). Every valuation parameter and 2-year cure-rate launch hazard is fitted directly from the snapshot's own clean protocols, gated by 10-fold CV, 5-fold scale-stratified CV, chronological walk-forward validation, and 4 rejected placebo noise controls, then paired with chain-aware, cent-exact farming playbooks.
 
 ## Highlights
 

@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
 
-  const DP = { deposit_usd: 2500, airdrop_pct: 8, hurdle_apr: 0, min_hourly_usd: 15 };
+  const DP = { deposit_usd: 5000, airdrop_pct: 8, hurdle_apr: 0, min_hourly_usd: 15 };
   // Chain gas tiers for lowest-cost execution routing (zero hardcoded protocol names).
   const CT = {
     alt_l1: { rank: 0, label: 'Fast Alt-L1', setup: 0.2, touch: 0.08, exit: 0.15 },

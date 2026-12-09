@@ -1,4 +1,4 @@
-// Token Launch Radar (peer-hazard-v7) — Node 22 entrypoint, standard library only.
+// Token Launch Radar (peer-hazard-v8) — Node 22 entrypoint, standard library only.
 // Runs the exact dashboard/model.js and dashboard/farm.js shipped to /output/dashboard/, so board.json,
 // data.js and the static page share one source of truth. Output is byte-identical run to run.
 
