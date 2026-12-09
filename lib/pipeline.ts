@@ -1,7 +1,9 @@
-// Build pipeline and gate validator for Token Launch Radar (Node 22, standard library only).
-// Runs the exact dashboard/model.js and dashboard/farm.js modules the page ships, so board.json and the UI never drift.
+// Thin serializer and gate validator for Token Launch Radar (Node 22, standard library only).
+// Every score comes from the dashboard/model.js and dashboard/farm.js modules the page ships (the audit metrics
+// from lib/audit.ts, which only calls them), so board.json, data.js and the live in-browser re-score cannot drift.
 
 import { createRequire } from 'node:module';
+import * as audit from './audit.ts';
 
 const require = createRequire(import.meta.url);
 export const model = require('../dashboard/model.js');
@@ -55,50 +57,18 @@ export function parseSnapshot(text: string): Snapshot {
 }
 
 type Lane = { p: SnapshotProtocol; reason: string };
-const HAZARD_AGES = [30, 180, 365, 730, 1460];
-
-// Hazard sanity curve: the same median-TVL protocol re-aged, for the most common candidate categories.
-function hazardAgeCurve(candidates: SnapshotProtocol[], oddsModel: unknown, asOf: string) {
-  const counts = new Map<string, number>();
-  for (const p of candidates) counts.set(p.category ?? 'Other', (counts.get(p.category ?? 'Other') ?? 0) + 1);
-  const top = [...counts.entries()].sort((a, b) => b[1] - a[1] || model.compareSlugs(a[0], b[0])).slice(0, 3);
-  const tvls = candidates.map((p) => p.tvl_usd).sort((a, b) => a - b);
-  const medianTvl = tvls[tvls.length >> 1]!;
-  const asOfMs = Date.parse(`${asOf}T00:00:00Z`);
-  return top.map(([category]) => ({
-    category, tvl_usd: medianTvl,
-    points: HAZARD_AGES.map((age) => {
-      const probe = { slug: 'probe', name: 'probe', category, chains: ['Ethereum'], tvl_usd: medianTvl, change_7d: 0, mcap_usd: null, gecko_id: null, symbol: null,
-        listed_at: new Date(asOfMs - age * 86_400_000).toISOString().slice(0, 10) };
-      const h = model.launchHazard(probe, oddsModel);
-      return { age_days: age, ceiling: model.round4(h.ceiling), f_now: model.round4(h.f_now), hazard_2y: model.round4(h.hazard) };
-    }),
-  }));
-}
-
-// Summarize top-N highest-TVL protocols quarantined off the pre-token board.
-function summarizeGuardedGiants(L: Record<string, unknown[]>, count = 5) {
-  const top = (xs: Lane[]) => xs.slice().sort((a, b) => b.p.tvl_usd - a.p.tvl_usd || model.compareSlugs(a.p.slug, b.p.slug)).slice(0, count)
-    .map(({ p, reason }) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, reason }));
-  const live = [...(L.peers as SnapshotProtocol[]), ...(L.live_excluded_priced as SnapshotProtocol[]), ...(L.live_unpriced as SnapshotProtocol[])];
-  return {
-    live_token: top(live.map((p) => ({ p, reason: 'Token trades: ' + (p.symbol || p.gecko_id) }))),
-    rule_excluded: top(L.rule_excluded as Lane[]),
-    parent_held: top(L.parent_held as Lane[]),
-  };
-}
 
 export function buildRadar(snapshot: Snapshot) {
   const ctx = model.modelContext(snapshot);
   const lanes = model.classifyUniverse(snapshot);
-  const valAudit = model.evaluateValuation(lanes.peers, lanes.live_excluded_priced, ctx);
+  const valAudit = audit.evaluateValuation(lanes.peers, lanes.live_excluded_priced, ctx);
   const valModel = model.fitValuation(lanes.peers, valAudit.spec, ctx);
-  const oddsAudit = model.evaluateLaunchOdds(lanes.clean, ctx);
-  const oddsModel = model.fitLaunchModel(lanes.clean, model.LAUNCH_SPEC, ctx);
+  const oddsAudit = audit.evaluateLaunchOdds(lanes.clean, ctx);
+  const oddsModel = model.fitLaunchModel(lanes.clean, model.LAUNCH_FEATURES, ctx);
 
   const onWatchlist = new Set(snapshot.watchlist);
   const candidates: SnapshotProtocol[] = [...lanes.watchlist, ...lanes.early];
-  const stability = model.computeBootstrapRanks(candidates, lanes.peers, lanes.clean, valAudit.spec, valAudit.bands, ctx, oddsModel.theta);
+  const stability = audit.computeBootstrapRanks(candidates, lanes.peers, lanes.clean, valAudit.spec, valAudit.bands, ctx);
   const scored = candidates
     .map((p) => ({ p, score: model.scoreProtocol(p, valModel, oddsModel, valAudit.bands, ctx) }))
     .sort((a, b) => b.score.implied_value_usd - a.score.implied_value_usd || model.compareSlugs(a.p.slug, b.p.slug));
@@ -117,7 +87,7 @@ export function buildRadar(snapshot: Snapshot) {
       ...row, farm_chain: econ.chain, farm_cadence: econ.cadence, farm_direct_cost_usd: econ.direct_cost, farm_active_min: econ.active_min,
       net_farm_ev_usd: econ.net_ev, farm_net_per_hr: econ.net_per_hr, farm_verdict: econ.verdict, farm_steps: plan.strings,
     });
-    rows.push({ ...row, peers: model.nearestCleanPeers(p, lanes.peers, 4), economics: econ, steps: plan.steps });
+    rows.push({ ...row, peers: audit.nearestCleanPeers(p, lanes.peers, 4), economics: econ, steps: plan.steps });
   });
 
   const live = [...lanes.peers, ...lanes.live_excluded_priced, ...lanes.live_unpriced].map((p: SnapshotProtocol) => ({
@@ -135,7 +105,6 @@ export function buildRadar(snapshot: Snapshot) {
     change_7d: e.p.change_7d, listed_at: e.p.listed_at, lane: e.lane, reason: e.reason,
   })).sort((a, b) => Number(b.lane === 'parent_held') - Number(a.lane === 'parent_held') || b.tvl_usd - a.tvl_usd || model.compareSlugs(a.slug, b.slug));
 
-  const { theta: _theta, ...oddsPublic } = oddsModel;
   const verdicts = { farm: 0, selective: 0, pass: 0 } as Record<string, number>;
   for (const r of board) verdicts[String(r.farm_verdict)] = (verdicts[String(r.farm_verdict)] ?? 0) + 1;
 
@@ -148,10 +117,19 @@ export function buildRadar(snapshot: Snapshot) {
       parent_held: lanes.parent_held.length, clean_training: lanes.clean.length, verdicts,
     },
     watchlist_slugs: snapshot.watchlist,
+    chain_counts: Object.entries(board.reduce((m: Record<string, number>, r) => {
+      m[String(r.farm_chain)] = (m[String(r.farm_chain)] ?? 0) + 1;
+      return m;
+    }, {})).sort((a, b) => b[1] - a[1] || model.compareSlugs(a[0], b[0])),
     val_model: valModel, val_audit: valAudit,
-    odds_model: oddsPublic, odds_audit: oddsAudit,
-    hazard_curve: hazardAgeCurve(candidates, oddsModel, snapshot.as_of),
-    guarded_giants: summarizeGuardedGiants(lanes, 5),
+    odds_model: oddsModel, odds_audit: oddsAudit,
+    hazard_curve: model.hazardAgeCurve(candidates, oddsModel, ctx),
+    guarded_giants: model.summarizeGuardedGiants(lanes, 5),
+    integrity: {
+      row_count: board.length,
+      board_digest: model.boardDigest(board),
+      implied_sum_usd: board.reduce((acc, r) => acc + Number(r.implied_value_usd), 0),
+    },
     rows, live, excluded,
   };
   return { board, radar };

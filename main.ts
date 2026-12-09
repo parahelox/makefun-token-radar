@@ -1,4 +1,4 @@
-// Token Launch Radar (peer-hazard-v8) — Node 22 entrypoint, standard library only.
+// Token Launch Radar (peer-hazard-v9) — Node 22 entrypoint, standard library only.
 // Runs the exact dashboard/model.js and dashboard/farm.js shipped to /output/dashboard/, so board.json,
 // data.js and the static page share one source of truth. Output is byte-identical run to run.
 
@@ -63,13 +63,19 @@ const dashFiles = copyPlainFiles(join(here, 'dashboard'), join(outDir, 'dashboar
 const shotFiles = copyPlainFiles(join(here, 'screenshots'), join(outDir, 'screenshots'));
 
 function summary(dossierNote: string): string {
-  const c = radar.counts, va = radar.val_audit, oa = radar.odds_audit;
+  const c = radar.counts, va = radar.val_audit, oa = radar.odds_audit, cov = va.coverage, ig = radar.integrity;
+  const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
   return [
     `token-radar ${radar.model_meta.version}: ${c.total} protocols -> ${c.board} ranked (${c.watchlist} watchlist + ${c.early} early), ` +
-      `${c.live_total} live (${c.live_clean_priced} clean priced peers), ${c.excluded_total} excluded (${c.rule_excluded} rule + ${c.parent_held} parent-held)`,
-    `  value: Huber on ${va.n_peers} clean peers, 7d carry ${va.carry}w | RMSE 10-CV ${va.rmse_10} 5-CV ${va.rmse_5} walk-forward ${va.rmse_wf} (median ${va.med_x_wf}x)`,
-    `  odds:  cure-rate on ${oa.n_clean} clean | Brier 10-CV ${oa.brier_10} 5-CV ${oa.brier_5} | AUC ${oa.auc_10}/${oa.auc_5} | ECE ${(oa.ece_10 * 100).toFixed(1)}%`,
-    `  farm @ $${radar.farm_defaults.deposit_usd}: ${c.verdicts.farm} farm, ${c.verdicts.selective} selective, ${c.verdicts.pass} pass`,
+      `${c.live_total} live (${c.live_clean_priced} clean priced peers), ${c.excluded_total} excluded (${c.rule_excluded} rule + ${c.parent_held} parent-linked)`,
+    `  value: Huber ridge on ${va.n_peers} clean peers, 7d carry ${va.carry}w | RMSE 10-CV ${va.rmse_10} 5-CV ${va.rmse_5} | ` +
+      `expanding walk-forward (n=${va.n_wf_test}) ${va.rmse_wf} (${va.med_x_wf}x vs starter ${va.starter_rmse_wf} / ${va.starter_med_x_wf}x)`,
+    `  bands: split-conformal, nested OOF coverage P25-P75 ${pct(cov.cov50)} (${cov.hits50}/${cov.n}) | P10-P90 ${pct(cov.cov80)} (${cov.hits80}/${cov.n})`,
+    `  odds:  penalized logit survival (tau=${radar.odds_model.tau}d) on ${oa.n_clean} clean | Brier 10-CV ${oa.brier_10} 5-CV ${oa.brier_5} | ` +
+      `AUC ${oa.auc_10}/${oa.auc_5} | walk-forward AUC ${oa.auc_wf} | ECE ${pct(oa.ece_10)}`,
+    `  farm @ $${radar.farm_defaults.deposit_usd} / ${radar.farm_defaults.airdrop_pct}% drop / ${radar.farm_defaults.hurdle_apr}% T-bill / ` +
+      `$${radar.farm_defaults.min_hourly_usd}/h: ${c.verdicts.farm} farm, ${c.verdicts.selective} selective, ${c.verdicts.pass} pass`,
+    `  integrity: ${ig.row_count} rows, digest ${ig.board_digest}, implied sum $${ig.implied_sum_usd}`,
     `  dashboard=${dashFiles.length} files, screenshots=${shotFiles.length}, ${dossierNote}, ${Math.round(performance.now() - startedAt)} ms`,
   ].join('\n') + '\n';
 }
