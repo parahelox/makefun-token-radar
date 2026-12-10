@@ -1,12 +1,13 @@
 // Thin serializer and gate validator for Token Launch Radar (Node 22, standard library only).
-// Every score comes from the dashboard/model.js and dashboard/farm.js modules the page ships (the audit metrics
-// from lib/audit.ts, which only calls them), so board.json, data.js and the live in-browser re-score cannot drift.
+// dashboard/model.js (engine), dashboard/audit.js (CV / walk-forward / placebo / bootstrap audit) and
+// dashboard/farm.js (farm economics) are the single shared source of truth: Node requires the exact files the page
+// ships, so board.json, data.js and the live in-browser re-score and audit checks cannot drift.
 
 import { createRequire } from 'node:module';
-import * as audit from './audit.ts';
 
 const require = createRequire(import.meta.url);
 export const model = require('../dashboard/model.js');
+export const audit = require('../dashboard/audit.js');
 export const farm = require('../dashboard/farm.js');
 
 export interface SnapshotProtocol {
@@ -57,6 +58,34 @@ export function parseSnapshot(text: string): Snapshot {
 }
 
 type Lane = { p: SnapshotProtocol; reason: string };
+type Ctx = { asOf: string; legacyAge: number };
+
+// Pipeline-only packaging (the page reads these from data.js and never recomputes them).
+// Median-TVL candidate re-aged for the 3 most common candidate categories.
+function hazardAgeCurve(cands: SnapshotProtocol[], om: unknown, ctx: Ctx) {
+  const counts: Record<string, number> = {};
+  cands.forEach((p) => (counts[p.category || 'Other'] = (counts[p.category || 'Other'] || 0) + 1));
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1] || model.compareSlugs(a[0], b[0])).slice(0, 3);
+  const tvl = model.asc(cands.map((p) => p.tvl_usd))[cands.length >> 1];
+  return top.map(([category]) => ({ category, tvl_usd: tvl, points: [30, 180, 365, 730, 1460].map((age) => {
+    const listed = new Date(Date.parse(ctx.asOf) - age * 864e5).toISOString().slice(0, 10);
+    const h = model.launchHazard({ slug: 'probe', category, chains: [], tvl_usd: tvl, listed_at: listed }, om, ctx);
+    return { age_days: age, f_now: model.round4(h.f_now), f_2y: model.round4(h.f_2y), hazard_2y: model.round4(h.hazard) };
+  }) }));
+}
+
+// Highest-TVL protocols kept off the board, per lane.
+function summarizeGuardedGiants(lanes: Record<string, any[]>, count = 5) {
+  const top = (xs: { p: SnapshotProtocol }[]) => xs.slice()
+    .sort((a, b) => b.p.tvl_usd - a.p.tvl_usd || model.compareSlugs(a.p.slug, b.p.slug))
+    .slice(0, count).map(({ p }) => ({ slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd }));
+  const live: SnapshotProtocol[] = [...lanes.peers!, ...lanes.live_excluded_priced!, ...lanes.live_unpriced!];
+  return {
+    live_token: top(live.map((p) => ({ p }))),
+    rule_excluded: top(lanes.rule_excluded!), parent_held: top(lanes.parent_held!),
+    parent_count: lanes.parent_held!.length, parent_tvl_usd: model.sum(lanes.parent_held!, (e: Lane) => e.p.tvl_usd),
+  };
+}
 
 export function buildRadar(snapshot: Snapshot) {
   const ctx = model.modelContext(snapshot);
@@ -123,8 +152,8 @@ export function buildRadar(snapshot: Snapshot) {
     }, {})).sort((a, b) => b[1] - a[1] || model.compareSlugs(a[0], b[0])),
     val_model: valModel, val_audit: valAudit,
     odds_model: oddsModel, odds_audit: oddsAudit,
-    hazard_curve: model.hazardAgeCurve(candidates, oddsModel, ctx),
-    guarded_giants: model.summarizeGuardedGiants(lanes, 5),
+    hazard_curve: hazardAgeCurve(candidates, oddsModel, ctx),
+    guarded_giants: summarizeGuardedGiants(lanes, 5),
     integrity: {
       row_count: board.length,
       board_digest: model.boardDigest(board),

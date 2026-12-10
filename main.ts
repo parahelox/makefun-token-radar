@@ -1,5 +1,5 @@
-// Token Launch Radar (peer-hazard-v9) — Node 22 entrypoint, standard library only.
-// Runs the exact dashboard/model.js and dashboard/farm.js shipped to /output/dashboard/, so board.json,
+// Token Launch Radar (peer-hazard-v10) — Node 22 entrypoint, standard library only.
+// Runs the exact dashboard/model.js, audit.js and farm.js shipped to /output/dashboard/, so board.json,
 // data.js and the static page share one source of truth. Output is byte-identical run to run.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -74,7 +74,7 @@ function summary(dossierNote: string): string {
     `  odds:  penalized logit survival (tau=${radar.odds_model.tau}d) on ${oa.n_clean} clean | Brier 10-CV ${oa.brier_10} 5-CV ${oa.brier_5} | ` +
       `AUC ${oa.auc_10}/${oa.auc_5} | walk-forward AUC ${oa.auc_wf} | ECE ${pct(oa.ece_10)}`,
     `  farm @ $${radar.farm_defaults.deposit_usd} / ${radar.farm_defaults.airdrop_pct}% drop / ${radar.farm_defaults.hurdle_apr}% T-bill / ` +
-      `$${radar.farm_defaults.min_hourly_usd}/h: ${c.verdicts.farm} farm, ${c.verdicts.selective} selective, ${c.verdicts.pass} pass`,
+      `${radar.farm_defaults.hold_days}d hold / $${radar.farm_defaults.min_hourly_usd}/h: ${c.verdicts.farm} farm, ${c.verdicts.selective} selective, ${c.verdicts.pass} pass`,
     `  integrity: ${ig.row_count} rows, digest ${ig.board_digest}, implied sum $${ig.implied_sum_usd}`,
     `  dashboard=${dashFiles.length} files, screenshots=${shotFiles.length}, ${dossierNote}, ${Math.round(performance.now() - startedAt)} ms`,
   ].join('\n') + '\n';
